@@ -1,0 +1,34 @@
+[project]
+name = "bolseva-backend"
+version = "0.1.0"
+description = "BolSeva voice agent backend"
+requires-python = ">=3.11"
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "asyncpg>=0.30",
+    "cryptography>=50.0.2",
+    "fastapi>=0.165.0",
+    "google-genai>=1.30",
+    "httpx>=0.27",
+    "langgraph>=1.2.24",
+    "livekit-api>=1.0",
+    "playwright>=1.65.2",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.4",
+    "python-multipart>=0.0.20",
+    "pyyaml>=6.0.4",
+    "tzdata>=2024.1", # Windows has no built-in timezone database; needed for the Pacific-time quota reset
+    "uvicorn[standard]>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["app/tests"]
+pythonpath = ["."]

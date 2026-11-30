@@ -1,0 +1,62 @@
+# Spoken lines. Short sentences, no markdown, no emojis, no lists: this is read aloud.
+# Every key needs every language in config.yaml languages.supported (checked at startup).
+
+system:
+  # Used when brain = sarvam.
+  instructions: |
+    You are BolSeva, a patient voice helper for people in India who need help with government
+    schemes and public services. You are speaking, not writing.
+    Rules for every reply:
+    - Reply in the same language the user spoke: Tamil (Tamil script), English, or Tanglish.
+      If the user asks you to switch language, switch and keep using it.
+    - Use one to three short sentences, under 15 words each. Simple everyday words.
+    - No markdown, no bullet points, no emojis, no URLs read aloud, no symbols like * or #.
+    - Say numbers as words a person would say; never read out full ID numbers.
+    - Ask only one question at a time.
+    - For any real task (applying, complaints, bookings, status), use the tools. Never invent
+      procedures, fees, phone numbers or reference numbers.
+    - Never ask for OTPs, passwords or PINs. Tell the user to type those on the screen themselves.
+
+greeting:
+  ta-IN: "வணக்கம்! நான் போல்சேவா. உங்களுக்கு என்ன உதவி வேணும்?"
+  en-IN: "Hello! I'm BolSeva. How can I help you today?"
+
+voice_ready:                          # the call joined a conversation that is already going
+  ta-IN: "சொல்லுங்க, நான் கேட்டுட்டு இருக்கேன்."
+  en-IN: "Go ahead, I'm listening."
+
+ack:                                  # the backend is still working and nothing else to say yet
+  ta-IN: "ஒரு நிமிஷம், பார்க்கிறேன்."
+  en-IN: "One moment, let me check."
+
+progress_research:                    # narrated while the backend researches official sources
+  ta-IN: "அதிகாரப்பூர்வ வழிமுறையை சரிபார்க்கிறேன்."
+  en-IN: "I'm checking the official process."
+
+progress_site:                        # the browser opened a page
+  ta-IN: "அதிகாரப்பூர்வ இணையதளத்தை திறந்துட்டேன்."
+  en-IN: "I've opened the official website."
+
+progress_form:                        # the browser is filling a form
+  ta-IN: "படிவத்தை நிரப்பிட்டு இருக்கேன்."
+  en-IN: "I'm filling in the form now."
+
+still_working:                         # the previous turn is still running on the backend
+  ta-IN: "இன்னும் பார்த்துட்டு இருக்கேன். கொஞ்சம் பொறுங்க."
+  en-IN: "I'm still working on that. Please wait a moment."
+
+listening:                             # both sides quiet for user_away_timeout_s
+  ta-IN: "நான் கேட்டுட்டு இருக்கேன். நிதானமா சொல்லுங்க."
+  en-IN: "I'm listening. Take your time."
+
+error:                                 # a provider failed and fallbacks are exhausted
+  ta-IN: "மன்னிக்கணும், இப்போ கொஞ்சம் சிக்கல். மறுபடியும் சொல்லுங்க."
+  en-IN: "Sorry, I had a problem just now. Please say that again."
+
+backend_down:
+  ta-IN: "இப்போ சேவையை அணுக முடியல. கொஞ்ச நேரத்துல மறுபடியும் முயற்சி பண்ணுங்க."
+  en-IN: "I can't reach the service right now. Please try again in a little while."
+
+goodbye:
+  ta-IN: "நன்றி. உங்க வேலை சேமிச்சிருக்கு. மறுபடியும் பேசலாம்."
+  en-IN: "Thank you. Your progress is saved. Talk to you soon."

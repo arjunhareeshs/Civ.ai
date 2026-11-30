@@ -1,0 +1,132 @@
+"""Typed settings from the project's single .env (bolseva/.env); real environment variables win.
+
+Database: DATABASE_URL (Supabase / Postgres). Empty = SQLite file in DATA_DIR (offline dev, tests).
+
+Files live under DATA_DIR (default backend/data, /data in Docker):
+
+    data/
+      users/<user_id>/                  the user's folder (ARTIFACTS_DIR)
+        uploads/<artifact_id>             images and PDFs the user uploaded (encrypted)
+        sessions/active/<sid>/            files made during a conversation
+        sessions/completed/<date>/<sid>/  archived when the conversation ends (+ manifest.json)
+      cache/                            LLM + search response caches, credit/usage counters
+      vault.key                         dev-only Fernet key (set VAULT_KEY in production)
+      agent.sqlite                      only when DATABASE_URL is empty
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+PROJECT_DIR = BACKEND_DIR.parent
+ENV_FILE = PROJECT_DIR / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
+
+    app_env: Literal["dev", "test", "prod"] = "dev"
+
+    # LLM
+    llm_provider: Literal["gemini", "mock"] = "gemini"
+    gemini_api_key: SecretStr = SecretStr("")
+    llm_fast_model: str = "gemini-flash-lite-latest"
+    llm_smart_model: str = "gemini-flash-latest"
+    llm_fast_rpm: int = 10
+    llm_fast_rpd: int = 400
+    llm_smart_rpm: int = 4
+    llm_smart_rpd: int = 18
+    llm_timeout_s: float = 20.0
+    llm_max_retries: int = 2
+    llm_max_concurrency: int = 4
+    llm_max_output_tokens: int = 1024
+    llm_temperature: float = 0.3
+    llm_thinking: Literal["minimal", "low", "default"] = "minimal"
+    llm_cache_enabled: bool = True
+    llm_cache_ttl_s: int = 7 * 24 * 3600
+
+    # Database: Postgres (Supabase) when set, else SQLite at agent_db_path.
+    database_url: SecretStr = SecretStr("")
+    database_schema: str = "bolseva"   # own schema: not exposed by Supabase's public REST API
+    database_pool_max: int = 10
+
+    # Storage (see module docstring). Empty paths are derived from data_dir.
+    data_dir: Path = BACKEND_DIR / "data"
+    llm_state_dir: Path | None = None
+    agent_db_path: Path | None = None
+    artifacts_dir: Path | None = None
+    vault_key: SecretStr = SecretStr("")  # Fernet key; empty in dev = auto-created key file
+    upload_max_mb: int = 10
+    # Sessions with no activity for this long are completed and archived (0 = never).
+    session_idle_timeout_s: int = 2 * 3600
+
+    # LiveKit (voice rooms). The backend creates rooms and hands the browser a join token.
+    livekit_url: str = "ws://127.0.0.1:7880"          # how the backend reaches LiveKit
+    livekit_public_url: str = ""                       # how the browser reaches it (default: livekit_url)
+    livekit_api_key: str = ""
+    livekit_api_secret: SecretStr = SecretStr("")
+
+    # Agent
+    # Exact private hosts the browser may open in dev (local mock sites), comma-separated.
+    # Official domains are governed by app/knowledge/domains.yaml, not here.
+    agent_dev_hosts: str = ""
+    agent_helpline: str = ""  # optional fallback; the official helpline from research is preferred
+
+    # Browser / live mode
+    browser_headless: bool = True  # false = a visible Chromium window (live mode on this machine)
+    browser_slow_mo_ms: int = 0  # slow each action down so people can follow it in live mode
+
+    # Search (Tavily)
+    tavily_api_key: SecretStr = SecretStr("")
+    tavily_monthly_credits: int = 900  # free plan is 1,000/month; stop before it
+    search_cache_ttl_s: int = 3 * 24 * 3600
+
+    # API server
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+
+    @model_validator(mode="after")
+    def _derive_paths(self) -> "Settings":
+        self.llm_state_dir = self.llm_state_dir or self.data_dir / "cache"
+        self.agent_db_path = self.agent_db_path or self.data_dir / "agent.sqlite"
+        self.artifacts_dir = self.artifacts_dir or self.data_dir / "users"
+        self.livekit_public_url = self.livekit_public_url or self.livekit_url
+        return self
+
+    @property
+    def vault_key_file(self) -> Path:
+        return self.data_dir / "vault.key"
+
+    def database_dsn(self) -> str | None:
+        url = self.database_url.get_secret_value().strip()
+        return url or None
+
+    def livekit_ready(self) -> bool:
+        return bool(self.livekit_api_key and len(self.livekit_api_secret.get_secret_value()) >= 32)
+
+    def dev_hosts(self) -> list[str]:
+        return [d.strip() for d in self.agent_dev_hosts.split(",") if d.strip()]
+
+    def tavily_key(self) -> str | None:
+        k = self.tavily_api_key.get_secret_value().strip()
+        return None if not k or k.startswith("your-") else k
+
+    def gemini_key(self) -> str:
+        key = self.gemini_api_key.get_secret_value().strip()
+        if not key or key.startswith("your-"):
+            raise RuntimeError(
+                "GEMINI_API_KEY is not set. Put your key in the project's .env "
+                "(or set LLM_PROVIDER=mock to run offline)."
+            )
+        return key
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

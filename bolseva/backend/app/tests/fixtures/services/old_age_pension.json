@@ -1,0 +1,51 @@
+{
+  "keywords": ["pension", "old age", "முதியோர்", "ஓய்வூதியம்"],
+  "site": {
+    "name": "Social welfare pension portal (mock)",
+    "host": "pension.example.gov.in",
+    "reference_prefix": "OAP",
+    "pages": [
+      {"path": "/", "title": "Social Welfare", "heading": "Pension schemes",
+       "text": "Apply for social security pensions online.",
+       "links": [{"text": "Apply for old age pension", "to": "/apply"}]},
+      {"path": "/apply", "title": "Old age pension application", "heading": "Application form",
+       "text": "All fields are mandatory.",
+       "form": {"submit": "Submit application", "next": "/done", "fields": [
+         {"name": "name", "label": "Applicant name", "required": true},
+         {"name": "age", "label": "Age", "type": "number", "required": true, "pattern": "(6\\d|[7-9]\\d|1[01]\\d)",
+          "error": "Applicant must be 60 or older"},
+         {"name": "district", "label": "District", "type": "select", "required": true,
+          "options": ["Chennai", "Madurai", "Coimbatore", "Salem"]},
+         {"name": "aadhaar", "label": "Aadhaar number", "required": true, "pattern": "\\d{12}",
+          "error": "Aadhaar must be 12 digits"}]}},
+      {"path": "/done", "title": "Application received", "heading": "Application received",
+       "text": "Your application was submitted successfully. Application number: {ref}."}
+    ]
+  },
+  "search": {
+    "hits": [
+      {"url": "https://pension.example.gov.in/", "title": "Old age pension scheme - Social Welfare Department",
+       "content": "Citizens aged 60 and above can apply online.", "score": 0.88}
+    ],
+    "pages": {"https://pension.example.gov.in/": "Old age pension. Eligibility: age 60 or above. Documents: Aadhaar, age proof. Apply online: Apply for old age pension."}
+  },
+  "procedure": {
+    "service": "old age pension",
+    "summary_en": "Citizens aged 60+ can apply online with Aadhaar.",
+    "eligibility": ["Age 60 or above"],
+    "documents": ["Aadhaar", "Age proof"],
+    "required_info": [
+      {"slot": "applicant_name", "label_en": "your full name", "kind": "free", "form_labels": ["Applicant name"]},
+      {"slot": "age", "label_en": "your age", "kind": "number", "form_labels": ["Age"]},
+      {"slot": "district", "label_en": "your district", "kind": "choice", "choices": ["Chennai", "Madurai", "Coimbatore", "Salem"], "form_labels": ["District"]},
+      {"slot": "aadhaar_number", "label_en": "Aadhaar number", "kind": "number", "digits_len": 12, "sensitive": true, "form_labels": ["Aadhaar number"]}
+    ],
+    "steps": [
+      {"n": 1, "text_en": "Open the portal and click 'Apply for old age pension'.", "channel": "online", "url": "https://pension.example.gov.in/", "citations": ["c1"]},
+      {"n": 2, "text_en": "Fill name, age, district and Aadhaar, then submit.", "channel": "online", "citations": ["c1"]}
+    ],
+    "official_url": "https://pension.example.gov.in/",
+    "can_do_online": true,
+    "confidence": 0.8
+  }
+}

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BolSeva Live</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1c1c1a; --muted:#6b6b66; --accent:#1f6f5c; --warn:#a6461f; --line:#e4e3de; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151514; --card:#1f1f1d; --ink:#eeeeea; --muted:#9a9a94; --accent:#5cc4a6; --warn:#e88b64; --line:#2f2f2c; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:18px/1.45 system-ui, "Noto Sans Tamil", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header b { font-size:20px; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1.4fr); gap:16px; padding:16px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; min-width:0; }
+  #chat { height:52vh; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .msg { padding:8px 12px; border-radius:10px; max-width:90%; overflow-wrap:anywhere; }
+  .user { align-self:flex-end; background:var(--accent); color:#fff; }
+  .agent { align-self:flex-start; background:var(--bg); border:1px solid var(--line); }
+  .event { color:var(--muted); font-size:14px; }
+  form { display:flex; gap:8px; margin-top:8px; }
+  input[type=text] { flex:1; min-width:0; font-size:18px; padding:10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
+  button { font-size:16px; padding:10px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.warn { background:var(--warn); color:#fff; border-color:var(--warn); }
+  #screen { width:100%; aspect-ratio:16/10; background:#000; border-radius:8px; display:block; cursor:crosshair; }
+  #status { color:var(--muted); font-size:15px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; align-items:center; }
+  #form td { padding:2px 8px; border-bottom:1px solid var(--line); font-size:15px; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<header>
+  <b>BolSeva</b>
+  <label>User <input id="uid" type="text" value="demo-user" style="width:140px;font-size:15px;padding:6px"></label>
+  <button id="startBtn" class="primary">Start session</button>
+  <span id="status">not connected</span>
+</header>
+<main>
+  <section class="card">
+    <div id="chat" aria-live="polite"></div>
+    <div class="row" id="choices"></div>
+    <form id="send"><input id="text" type="text" placeholder="Type what you need…" autocomplete="off"><button class="primary">Send</button></form>
+  </section>
+  <section class="card">
+    <canvas id="screen" width="1280" height="800" aria-label="Live browser view"></canvas>
+    <div class="row">
+      <span id="control">control: agent</span>
+      <button id="take" class="warn">Take control</button>
+      <button id="give">Give back to agent</button>
+      <input id="typeText" type="text" placeholder="Type into the page (e.g. OTP)" style="max-width:260px">
+      <button id="typeBtn">Type</button>
+      <button data-key="Enter">Enter</button><button data-key="Tab">Tab</button><button data-key="Backspace">⌫</button>
+    </div>
+    <table id="form"></table>
+  </section>
+</main>
+<script>
+let sid = null, tid = null, liveWs = null, evWs = null;
+const $ = id => document.getElementById(id);
+const chat = $("chat"), canvas = $("screen"), ctx = canvas.getContext("2d");
+
+function add(text, cls) { const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; }
+function choices(list) { const c = $("choices"); c.innerHTML = ""; (list || []).forEach(t => { const b = document.createElement("button"); b.textContent = t; b.onclick = () => say(t); c.appendChild(b); }); }
+function replies(rs) { (rs || []).forEach(r => { add(r.text, "agent"); choices(r.choices); speak(r.text, r.lang); }); }
+function speak(text, lang) { try { const u = new SpeechSynthesisUtterance(text); u.lang = lang === "ta" ? "ta-IN" : "en-IN"; u.rate = 0.9; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {} }
+
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  return r.json();
+}
+
+$("startBtn").onclick = async () => {
+  const r = await api("/api/sessions", { user_id: $("uid").value || "demo-user" });
+  sid = r.session_id; $("status").textContent = "session " + sid.slice(0, 8);
+  if (r.resume_task_id) setTask(r.resume_task_id);
+  replies(r.replies);
+  evWs = new WebSocket(`${location.origin.replace("http", "ws")}/ws/sessions/${sid}`);
+  evWs.onmessage = e => onEvent(JSON.parse(e.data));
+};
+
+function onEvent(ev) {
+  if (ev.task_id && ev.task_id !== tid) setTask(ev.task_id);
+  if (ev.type === "progress") $("status").textContent = ev.data.step + (ev.data.tool ? `: ${ev.data.tool} ${ev.data.target || ""}` : "");
+  if (ev.type === "form_card") renderForm(ev.data.fields);
+  if (ev.type === "handoff") { $("control").textContent = "control: " + (ev.data.state === "requested" || ev.data.state === "taken" ? "you" : "agent"); }
+  if (ev.type === "research" && ev.data.sources) add("Sources: " + ev.data.sources.join(", "), "event");
+}
+
+function renderForm(fields) { $("form").innerHTML = (fields || []).map(f => `<tr><td>${esc(f.label)}</td><td>${esc(f.value || "—")}</td></tr>`).join(""); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function setTask(id) {
+  tid = id; if (liveWs) liveWs.close();
+  liveWs = new WebSocket(`${location.origin.replace("http", "ws")}/ws/tasks/${tid}/live`);
+  liveWs.binaryType = "blob";
+  liveWs.onmessage = async e => {
+    if (typeof e.data === "string") { const m = JSON.parse(e.data); if (m.error) add(m.error, "event"); return; }
+    const img = await createImageBitmap(e.data); ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  };
+}
+
+async function say(text) {
+  if (!sid) return; add(text, "user"); choices([]);
+  const r = await api(`/api/sessions/${sid}/messages`, { text });
+  if (r.task_id) { if (r.task_id !== tid) setTask(r.task_id); $("status").textContent = `${r.stage} · ${r.status}`; }
+  replies(r.replies);
+}
+$("send").onsubmit = e => { e.preventDefault(); const t = $("text").value.trim(); if (t) { $("text").value = ""; say(t); } };
+
+canvas.onclick = e => { if (!liveWs) return; const b = canvas.getBoundingClientRect(); liveWs.send(JSON.stringify({ type: "click", x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height })); };
+canvas.onwheel = e => { if (liveWs) { e.preventDefault(); liveWs.send(JSON.stringify({ type: "scroll", dy: e.deltaY })); } };
+document.querySelectorAll("[data-key]").forEach(b => b.onclick = () => liveWs && liveWs.send(JSON.stringify({ type: "key", key: b.dataset.key })));
+$("typeBtn").onclick = () => { const t = $("typeText").value; $("typeText").value = ""; if (liveWs && t) liveWs.send(JSON.stringify({ type: "text", text: t })); };
+$("take").onclick = async () => { if (tid) { await api(`/api/tasks/${tid}/control`, { who: "user" }); $("control").textContent = "control: you"; } };
+$("give").onclick = async () => { if (tid) { const r = await api(`/api/tasks/${tid}/control`, { who: "agent" }); $("control").textContent = "control: " + r.control; replies(r.replies); } };
+</script>
+</body>
+</html>

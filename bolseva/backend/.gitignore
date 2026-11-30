@@ -1,0 +1,16 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# All runtime state: database, vault key, session artifact folders, caches, credit counters
+data/
+.cache/
+*.sqlite
+*.sqlite-*

@@ -1,0 +1,104 @@
+# BolSeva voice agent. Secrets come from the project's .env, never from here.
+# Each value maps 1:1 to a livekit-agents 1.9 / livekit-plugins-sarvam / -silero parameter.
+
+livekit:
+  agent_name: bolseva-voice          # explicit dispatch: the backend sends the agent into each room it
+                                     # creates (POST /api/voice/sessions); must match backend AGENT_NAME
+  close_on_disconnect: true          # end the call when the caller leaves
+  user_away_timeout_s: 15            # silence (both sides) before a gentle "I'm listening"
+  idle_processes: 2                  # pre-warmed job processes, each with Silero loaded
+  init_timeout_s: 30                 # time a new process may take to load Silero (slow on a busy machine)
+  load_threshold: 0.85               # CPU load above which this worker takes no new calls (start mode)
+  health_host: 127.0.0.1             # worker health endpoint (:8081 in start mode); Docker checks it from inside
+
+audio:
+  input_sample_rate: 16000           # what Silero and Sarvam STT consume
+  output_sample_rate: 24000          # TTS -> WebRTC; 24 kHz keeps Tamil consonants clear
+  frame_size_ms: 20                  # smaller frames = earlier VAD decisions
+  auto_gain_control: true            # echo cancellation + noise suppression run in the browser (getUserMedia)
+  pre_connect_audio: true            # keep speech captured while the agent is still joining
+
+vad:                                 # silero.VAD.load(...): speech start/end timing for every turn
+  activation_threshold: 0.5          # speech probability to count as speech
+  deactivation_threshold: 0.35       # hysteresis: a dip below this ends speech (no flapping on soft syllables)
+  min_speech_duration: 0.05          # s of speech before "user started speaking" (fast barge-in)
+  min_silence_duration: 0.4          # s of silence before end-of-speech
+  prefix_padding_duration: 0.3       # audio kept before the speech start, so first syllables reach STT
+  sample_rate: 16000
+
+turn_handling:
+  turn_detection: vad                # end of turn from Silero; Sarvam has no turn-detector model for Tamil
+  endpointing:
+    mode: fixed
+    min_delay: 0.3                   # wait at least this after end-of-speech before replying
+    max_delay: 2.5                   # elderly speakers pause mid-sentence; don't cut them off
+  interruption:
+    enabled: true                    # barge-in: user speech stops the agent's audio
+    mode: vad
+    min_duration: 0.4                # ignore coughs and "hmm"
+    min_words: 0
+    resume_false_interruption: true  # if it was only noise, carry on with the sentence
+    false_interruption_timeout: 1.5
+  preemptive_generation:             # used with brain = sarvam only; backend turns have side effects
+    enabled: true
+    preemptive_tts: true
+    max_speech_duration: 8.0
+    max_retries: 1
+
+languages:
+  default: en-IN
+  supported: [ta-IN, en-IN]
+  # Spoken commands that force the reply language: whole words, short utterances only, so
+  # "pension in Tamil Nadu" is a request, not a language switch.
+  switch_max_words: 6
+  switch_phrases:
+    ta-IN: ["tamil la pesu", "tamil le pesu", "speak tamil", "speak in tamil", "reply in tamil",
+            "தமிழ்ல பேசு", "தமிழில் பேசு", "தமிழ்ல பேசுங்க"]
+    en-IN: ["speak english", "speak in english", "reply in english", "english la pesu",
+            "இங்கிலீஷ்ல பேசு", "ஆங்கிலத்தில் பேசு"]
+
+stt:
+  primary:                           # sarvam.STT, streaming
+    model: saaras:v4
+    language: unknown                # detect per utterance: Tamil, English, Tanglish
+    mode: transcribe
+    high_vad_sensitivity: true
+  fallback:                          # sarvam.STTRealtime if the primary stream fails
+    enabled: true
+    language: en-IN
+    stream_type: fast
+  attempt_timeout_s: 8
+
+llm:                                 # brain = sarvam only (bolseva mode never calls it)
+  model: sarvam-105b
+  fallback_model: sarvam-105b-conversations
+  temperature: 0.4
+  max_tokens: 220
+  attempt_timeout_s: 6
+
+tts:                                 # sarvam.TTS, streaming
+  model: bulbul:v3
+  pace: 0.9                          # slightly slower for elderly listeners
+  temperature: 0.6
+  min_buffer_size: 30                # chars before the first synthesis request (lower = earlier audio)
+  max_chunk_length: 150
+  speakers:
+    ta-IN: kavitha
+    en-IN: priya
+  fallback:
+    enabled: true
+    model: bulbul:v4-flash
+    speakers:
+      ta-IN: vijay_ta_narration
+      en-IN: roopa_en_conversational
+
+brain:
+  # bolseva: every turn goes to the BolSeva backend (Gemini agent: research, browser, approvals).
+  # sarvam:  Sarvam's LLM answers and calls the backend through tools (workflow.py).
+  mode: bolseva
+  api_url_env: BOLSEVA_API_URL
+  request_timeout_s: 90              # a turn can include research and several browser steps
+  ack_after_s: 0.6                   # nothing to say yet after this long -> short filler
+  narrate: true                      # speak progress (research, site opened, form) while the browser works
+  narrate_min_gap_s: 3.5             # at most one progress line per this many seconds
+  repeat_window_s: 15                # a reply already spoken in a turn is not spoken again from the event feed

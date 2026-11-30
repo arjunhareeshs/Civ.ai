@@ -1,0 +1,43 @@
+{
+  "keywords": ["certificate", "income certificate", "appointment", "சான்றிதழ்"],
+  "site": {
+    "name": "Citizen service centre booking (mock)",
+    "host": "services.example.nic.in",
+    "reference_prefix": "TKN",
+    "pages": [
+      {"path": "/", "title": "Citizen Services", "heading": "Citizen service centre",
+       "text": "Book an appointment for certificates.",
+       "links": [{"text": "Book appointment", "to": "/book"}]},
+      {"path": "/book", "title": "Book appointment", "heading": "Appointment booking",
+       "form": {"submit": "Book appointment", "next": "/done", "fields": [
+         {"name": "mobile", "label": "Mobile number", "type": "tel", "required": true, "pattern": "\\d{10}",
+          "error": "Enter a 10 digit mobile number"},
+         {"name": "certificate", "label": "Certificate type", "type": "select", "required": true,
+          "options": ["Income certificate", "Community certificate", "Nativity certificate"]}]}},
+      {"path": "/done", "title": "Booked", "heading": "Appointment booked",
+       "text": "Your appointment was booked successfully. Token number: {ref}. Bring originals."}
+    ]
+  },
+  "search": {
+    "hits": [{"url": "https://services.example.nic.in/", "title": "Certificate appointments - Citizen Services",
+              "content": "Book a slot for income, community and nativity certificates.", "score": 0.8}],
+    "pages": {"https://services.example.nic.in/": "Book appointment with mobile number and certificate type."}
+  },
+  "procedure": {
+    "service": "income certificate appointment",
+    "summary_en": "Book a centre appointment, then visit with original documents.",
+    "documents": ["Aadhaar", "Ration card", "Salary or income proof"],
+    "required_info": [
+      {"slot": "mobile_number", "label_en": "mobile number", "kind": "number", "digits_len": 10, "form_labels": ["Mobile number"]},
+      {"slot": "certificate_type", "label_en": "which certificate", "kind": "choice", "choices": ["Income certificate", "Community certificate", "Nativity certificate"], "form_labels": ["Certificate type"]}
+    ],
+    "steps": [
+      {"n": 1, "text_en": "Open the portal and click 'Book appointment'.", "channel": "online", "url": "https://services.example.nic.in/", "citations": ["c1"]},
+      {"n": 2, "text_en": "Visit the centre with originals on the booked day.", "channel": "offline", "citations": ["c1"]}
+    ],
+    "official_url": "https://services.example.nic.in/",
+    "can_do_online": true,
+    "blockers": ["office_visit"],
+    "confidence": 0.8
+  }
+}

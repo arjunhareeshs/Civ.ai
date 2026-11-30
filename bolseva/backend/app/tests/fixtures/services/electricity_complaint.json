@@ -1,0 +1,54 @@
+{
+  "keywords": ["electricity", "bill", "current", "கரண்ட்", "மின்"],
+  "site": {
+    "name": "Electricity board (mock)",
+    "host": "eb.example.gov.in",
+    "reference_prefix": "EB",
+    "pages": [
+      {"path": "/", "title": "Electricity Board", "heading": "Welcome",
+       "text": "Pay bills, register complaints and check status.",
+       "links": [{"text": "Register complaint", "to": "/complaint"}, {"text": "Pay bill", "to": "/pay"}]},
+      {"path": "/complaint", "title": "Register complaint", "heading": "Billing complaint",
+       "text": "Fill all fields. The consumer number is printed at the top of your bill.",
+       "form": {"submit": "Submit complaint", "next": "/done", "fields": [
+         {"name": "consumer", "label": "Consumer number", "required": true, "pattern": "\\d{10}",
+          "error": "Consumer number must be 10 digits"},
+         {"name": "period", "label": "Billing month", "type": "select", "required": true,
+          "options": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]},
+         {"name": "reason", "label": "Reason", "type": "select", "required": true,
+          "options": ["High bill", "Meter not read", "Power cut"]}]}},
+      {"path": "/done", "title": "Complaint registered", "heading": "Complaint registered",
+       "text": "Your complaint has been registered successfully. Reference number: {ref}. You will get an SMS."}
+    ]
+  },
+  "search": {
+    "hits": [
+      {"url": "https://eb.example.gov.in/", "title": "Register a billing complaint - Electricity Board",
+       "content": "Register billing complaints online with your consumer number.", "score": 0.9},
+      {"url": "https://someblog.example.com/eb-complaint", "title": "How to complain about EB bill (blog)",
+       "content": "Easy tips!", "score": 0.95}
+    ],
+    "pages": {"https://eb.example.gov.in/": "Register complaint online. Steps: open Register complaint, enter consumer number, billing month and reason, submit. Helpline 1800-000-1111."}
+  },
+  "procedure": {
+    "service": "electricity bill complaint",
+    "summary_en": "Register a billing complaint online with your consumer number.",
+    "documents": ["Latest electricity bill"],
+    "required_info": [
+      {"slot": "consumer_number", "label_en": "consumer number", "kind": "number", "digits_len": 10, "form_labels": ["Consumer number"]},
+      {"slot": "billing_period", "label_en": "billing month", "kind": "choice",
+       "choices": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+       "form_labels": ["Billing month"]},
+      {"slot": "complaint_reason", "label_en": "reason for the complaint", "kind": "choice",
+       "choices": ["High bill", "Meter not read", "Power cut"], "form_labels": ["Reason"]}
+    ],
+    "steps": [
+      {"n": 1, "text_en": "Open the board website and click 'Register complaint'.", "channel": "online", "url": "https://eb.example.gov.in/", "citations": ["c1"]},
+      {"n": 2, "text_en": "Enter consumer number, billing month and reason, then submit.", "channel": "online", "citations": ["c1"]}
+    ],
+    "official_url": "https://eb.example.gov.in/",
+    "helpline": "1800-000-1111",
+    "can_do_online": true,
+    "confidence": 0.85
+  }
+}

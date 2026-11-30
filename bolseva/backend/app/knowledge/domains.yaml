@@ -1,0 +1,11 @@
+# Where the agent may navigate without asking.
+# official_suffixes: any host ending in these is treated as official government.
+# trusted: public-sector sites outside those suffixes.
+# Anything else needs the user's spoken approval for that task. Private/internal hosts are
+# always refused (SSRF) unless added in AGENT_EXTRA_DOMAINS for local development.
+official_suffixes: [gov.in, nic.in, gov]
+trusted: [rbi.org.in, npci.org.in, sbi.co.in, indiapost.gov.in, licindia.in, irctc.co.in]
+blocked: []
+# Sub-resources (scripts, styles) on a page may come from CDNs. Only private/blocked hosts
+# are refused for them; set to true to require official/trusted hosts for every request.
+strict_subresources: false

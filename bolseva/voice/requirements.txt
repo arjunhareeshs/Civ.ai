@@ -1,0 +1,7 @@
+# Pinned to the versions this agent was built and tested against.
+livekit-agents==1.9.0
+livekit-plugins-sarvam==1.9.0
+livekit-plugins-silero==1.9.0
+pyyaml==6.0.4
+python-dotenv==1.2.4
+aiohttp==3.14.5

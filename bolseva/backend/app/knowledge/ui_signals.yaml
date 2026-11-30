@@ -1,0 +1,33 @@
+# What pages and buttons mean, across government sites. Regex fragments, case-insensitive.
+
+# A button with one of these words commits something irreversible -> needs a spoken yes.
+commit_words: ['\bsubmit\b', '\bpay\b', '\bconfirm\b', '\bsend\b', '\bapply\b', '\bregister\b', '\bbook\b',
+               '\bproceed\b', '\bplace order\b', '\bfinish\b', '\bsign\b', '\bdelete\b', '\bcancel request\b',
+               '\bsave (?:and|&) (?:submit|continue)\b', '\bfinal submit\b',
+               # Actions that message a real person or start a login also need a yes (an OTP goes to a phone).
+               '\b(?:get|send|request|generate|resend)\s+otp\b', '\bverify\b', '\blog ?in\b', '\bsign ?in\b',
+               '\bsign ?up\b', '\bsend sms\b',
+               'சமர்ப்பி', 'செலுத்து', 'உறுதி', 'பதிவு', 'அனுப்பு']
+
+# Page states where the user must act themselves (handoff in live mode).
+page_flags:
+  otp: ['\botp\b', '\bone[\s-]?time password\b', '\bverification code\b', 'ஓடிபி']
+  captcha: ['\bcaptcha\b', 'enter the characters', 'type the text (?:shown|in the image)', 'கேப்ட்சா']
+  payment: ['\bcard number\b', '\bcvv\b', '\bupi pin\b', '\bnet ?banking\b', '\bpay now\b', '\bpayment gateway\b']
+  face_auth: ['\bface (?:auth|authentication|scan|rd)\b', '\bbiometric\b', '\bfingerprint\b', '\biris\b']
+  # Scoped flags only, e.g. (?s:...): the patterns of a flag are joined into one regex.
+  login: ['(?s:\b(?:log ?in|sign ?in)\b.{0,200}\bpassword\b)', '(?s:\bpassword\b.{0,200}\b(?:log ?in|sign ?in)\b)']
+
+# Words that mean the step worked, and words that introduce a reference / tracking id.
+success_words: ['\bsuccess(?:fully)?\b', '\bregistered\b', '\bsubmitted\b', '\breceived\b', '\bconfirmed\b',
+                '\bbooked\b', '\baccepted\b', 'வெற்றிகரமாக', 'பதிவு செய்யப்பட்டது']
+reference_keywords: [reference, ref, complaint, request, application, ticket, acknowledgement, acknowledgment,
+                     enrolment, enrollment, booking, appointment, urn, srn, arn, registration, token, tracking]
+
+# Field labels whose values are masked in observations and screenshots (credentials and payment).
+# Identity numbers need no list: any field value shaped like an identifier is masked (memory/privacy.py).
+sensitive_field_words: [otp, password, passcode, pin, cvv, cvc, card, account, secret]
+
+# Words that announce a one-time or secret credential. "<word> is X" -> X is dropped, never stored.
+credential_words: [otp, one time password, one-time password, verification code, password, passcode, pin,
+                   mpin, upi pin, atm pin, cvv, cvc, ஓடிபி, கடவுச்சொல், பாஸ்வேர்ட்]

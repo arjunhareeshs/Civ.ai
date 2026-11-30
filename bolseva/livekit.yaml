@@ -1,0 +1,17 @@
+# LiveKit server for BolSeva (single node, no Redis needed).
+# The API key/secret below must match LIVEKIT_API_KEY / LIVEKIT_API_SECRET in .env.
+port: 7880                 # signalling (HTTP + WebSocket)
+log_level: info
+
+rtc:
+  tcp_port: 7881           # ICE over TCP when UDP is blocked
+  port_range_start: 50000  # WebRTC media (UDP); must match the ports published in docker-compose.yml
+  port_range_end: 50100
+  use_external_ip: false   # the advertised IP comes from --node-ip (LIVEKIT_NODE_IP in .env)
+
+keys:
+  devkey: bolseva-local-dev-secret-change-me-32chars
+
+room:
+  empty_timeout: 300       # close a room 5 minutes after the last participant leaves
+  max_participants: 4      # caller, voice agent, and room for a helper / observer
