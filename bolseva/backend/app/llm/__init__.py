@@ -41,7 +41,8 @@ def build_llm(settings: Settings, provider: Provider | None = None) -> LLMClient
             if not sarvam_key:
                 fallbacks = [m for m in fallbacks if not m.startswith("sarvam:")]
             provider = RoutedProvider(
-                GeminiProvider(settings.gemini_key(), settings.llm_thinking) if needs_gemini else None,
+                GeminiProvider(settings.gemini_key_opt(), settings.llm_thinking)
+                if needs_gemini and settings.gemini_key_opt() else None,
                 SarvamProvider(sarvam_key) if sarvam_key else None,
             )
 

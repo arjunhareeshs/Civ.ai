@@ -82,15 +82,15 @@ tts:                                 # sarvam.TTS, streaming
   temperature: 0.6
   min_buffer_size: 30                # chars before the first synthesis request (lower = earlier audio)
   max_chunk_length: 150
-  speakers:
-    ta-IN: kavitha
-    en-IN: priya
+  speakers:                          # male voice; bulbul:v3 voices speak both languages
+    ta-IN: shubh
+    en-IN: shubh
   fallback:
     enabled: true
     model: bulbul:v4-flash
-    speakers:
+    speakers:                        # male, language-specific
       ta-IN: vijay_ta_narration
-      en-IN: roopa_en_conversational
+      en-IN: dev_en_conversational
 
 brain:
   # bolseva: every turn goes to the BolSeva backend (Gemini agent: research, browser, approvals).

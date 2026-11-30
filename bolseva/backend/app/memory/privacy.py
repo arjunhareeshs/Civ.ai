@@ -62,7 +62,8 @@ class Context:
     """What the agent is expecting right now."""
 
     sensitive_answer: bool = False  # e.g. the procedure marked this slot sensitive
-    credential_answer: bool = False  # OTP / password / PIN question or page
+    credential_answer: bool = False  # the agent asked for an OTP / password / PIN: the answer IS it
+    credential_step: bool = False  # the user is on a login / OTP page: only code-like parts are secrets
 
 
 def mask(value: str, keep: int = 4) -> str:
@@ -78,6 +79,20 @@ def id_token(masked: str) -> str:
 def _cue_rx() -> re.Pattern:
     words = "|".join(re.escape(w) for w in ui_signals().credential_words)
     return re.compile(rf"(?<!\w)(?:{words})(?!\w)\s*(is|was|:|=|-)?\s*([^\s,.;]{{3,64}})", re.I)
+
+
+def _code_like(text: str) -> bool:
+    """An OTP / PIN / password, not a sentence: 3+ digits, or ONE token mixing letters with digits
+    or symbols. "Man." or "I can't see the box" are words and must reach the agent."""
+    from ..agent.parsers import extract_digits
+
+    if len(re.sub(r"\D", "", text)) >= 3 or len(extract_digits(text)) >= 3:
+        return True
+    tokens = text.split()
+    if len(tokens) == 1:
+        t = tokens[0].strip(".,!?")
+        return len(t) >= 4 and any(c.isdigit() or not c.isalnum() for c in t) and any(c.isalpha() for c in t)
+    return False
 
 
 def is_credential_word(text: str | None) -> bool:
@@ -103,9 +118,10 @@ def protect(text: str, ctx: Context = Context()) -> Protected:
     out = _cue_rx().sub(cue, out)
 
     # 2. The agent asked for a credential: the whole answer is the credential.
-    if ctx.credential_answer and not items:
+    if (ctx.credential_answer or ctx.credential_step) and not items:
         candidate = out.strip()
-        if candidate and len(candidate.split()) <= 4:
+        whole = len(candidate.split()) <= 4 if ctx.credential_answer else _code_like(candidate)
+        if candidate and whole:
             items.append(Item("credential", candidate, "", "text"))
             return Protected("[REMOVED]", items)
 

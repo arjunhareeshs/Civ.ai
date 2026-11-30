@@ -15,7 +15,10 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
 
 # 2. Chromium and its system libraries for Playwright (headless inside the container).
-RUN playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
+#    Playwright's bundled Node needs libatomic1, which the slim image does not have.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 # 3. Application code, non-root user, data volume.
 RUN useradd --create-home --uid 10001 bolseva && mkdir -p /data && chown bolseva:bolseva /data

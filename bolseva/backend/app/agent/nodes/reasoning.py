@@ -82,9 +82,9 @@ REPEAT_HINT = ("You already told the user this. Do NOT say it again. Move the ta
 PROGRESS_HINTS = {
     "repeats an earlier reply": REPEAT_HINT,
     "region unknown": (
-        "Do not research yet: the user's state is not known and many services differ by state (electricity, "
-        "ration, certificates, land, pensions). ask_user which state they live in. For a national service "
-        "(Aadhaar, passport, PAN, income tax), research with region=\"India\"."),
+        "Do not research yet: the user's state is not known, and most public services are run by each state "
+        "with their own portals and rules. ask_user which state they live in. For a service run by the central "
+        "government for the whole country, research with region=\"India\"."),
     "question already asked twice": (
         "You asked this question twice and the user did not answer it. Do NOT ask it again. Respond to what "
         "the user actually said (they may want something else, e.g. to see the website), or take a different "

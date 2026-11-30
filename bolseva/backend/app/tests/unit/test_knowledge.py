@@ -158,3 +158,13 @@ def test_templates_parity_and_per_language_params():
     assert render("reuse_fact", "ta", **{"value": "Madurai", "value@ta": "மதுரை"}) \
         == "முன்னாடி மதுரை-ன்னு சொன்னீங்க. அதையே பயன்படுத்தட்டுமா?"
     assert render("reuse_fact", "en", **{"value": "Madurai", "value@ta": "x"}).startswith("Earlier you told me Madurai")
+
+
+def test_talk_during_a_login_step_is_not_removed():
+    """On a login/OTP page the user keeps talking ("I can't see the box"); only codes are secrets."""
+    step = Context(credential_step=True)
+    assert protect("Man.", step).text == "Man."
+    assert protect("எனக்கு ஒண்ணுமே தெரியல", step).text == "எனக்கு ஒண்ணுமே தெரியல"
+    assert protect("I don't know how to log in", step).text == "I don't know how to log in"
+    assert protect("482913", step).text == "[REMOVED]"
+    assert protect("Pa55word!", step).text == "[REMOVED]"

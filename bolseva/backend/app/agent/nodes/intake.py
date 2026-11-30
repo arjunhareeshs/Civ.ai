@@ -37,10 +37,10 @@ def privacy_context(task: TaskState) -> Context:
     """What the agent is waiting for decides how strictly the next utterance is protected."""
     q = task.current_question
     handoff = task.pending_handoff.kind if task.pending_handoff else None
-    credential = handoff in ("otp", "login", "payment") or bool(
-        q and q.purpose == "slot" and is_credential_word(q.slot))
+    asked = bool(q and q.purpose == "slot" and is_credential_word(q.slot))  # "What is the PIN?"
+    on_step = handoff in ("otp", "login", "payment")  # the user is doing it on the page, still talking
     sensitive = bool(q and q.purpose in ("slot", "readback") and _slot_sensitive(task, q.slot))
-    return Context(sensitive_answer=sensitive, credential_answer=credential)
+    return Context(sensitive_answer=sensitive, credential_answer=asked, credential_step=on_step and not asked)
 
 
 # ---------------------------------------------------------------------------- ingest
@@ -178,11 +178,12 @@ def _fallback_understanding(text: str, q: Question | None) -> Understanding:
 
 
 def _overrides(und: Understanding, text: str) -> Understanding:
+    short = len(text.split()) <= 4  # "இல்ல, நான் செக் பண்ணனும்..." is a correction, not "no"
     if parsers.is_dont_know(text):
         und.answer_kind = "dont_know"
-    elif parsers.clear_yes(text) and und.answer_kind in ("answer", "other", "no"):
+    elif short and parsers.clear_yes(text) and und.answer_kind in ("answer", "other", "no"):
         und.answer_kind = "yes"
-    elif parsers.clear_no(text) and und.answer_kind in ("answer", "other", "yes"):
+    elif short and parsers.clear_no(text) and und.answer_kind in ("answer", "other", "yes"):
         und.answer_kind = "no"
     if parsers.is_emergency(text):
         und.emergency = True

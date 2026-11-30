@@ -295,11 +295,34 @@ def _handoff_kind(s: GraphState) -> str:
     return next((f for f in HANDOFF_FLAGS if f in flags), "takeover")
 
 
+def _on_screen_steps(obs) -> OutMessage | None:
+    """'Tap the X box, type it there, then press Y' from the real page (labels are page text)."""
+    if obs is None:
+        return None
+    field = next((f.label for f in obs.fields if f.label and f.type not in ("hidden", "checkbox", "radio")), "")
+    buttons = [b for b in obs.buttons if b and len(b) <= 40]
+    commit = [b for b in buttons if any(w in b.lower() for w in ("otp", "login", "log in", "sign in", "verify",
+                                                                   "submit", "continue", "next", "upload"))]
+    button = (commit or buttons or [""])[0]
+    if not field and not button:
+        return None
+    return OutMessage(kind="handoff", template="handoff_steps" if field else "handoff_button",
+                      params={"field": field[:60], "button": button})
+
+
 async def handoff(deps: AgentDeps, s: GraphState) -> dict:
     """Give the browser to the user (live mode). The agent never sees OTP/captcha/payment values."""
     task = s["task"]
     kind = _handoff_kind(s)
     obs = task.observation
+    steps = _on_screen_steps(obs)
+    if task.pending_handoff and task.pending_handoff.kind == kind:
+        # Already waiting on this step and the user is still stuck: guide, don't repeat the same line.
+        task.status = Status.WAITING_USER
+        if deps.browser.has_session(task.task_id):
+            await deps.browser.set_control(task.task_id, "user")  # brings the window forward again
+        deps.emit("handoff", task, state="requested", kind=kind)
+        return {"task": task, "outbox": [steps or OutMessage(kind="handoff", template="handoff_how")]}
     task.pending_handoff = Handoff(kind=kind, page_hash=obs.page_hash if obs else "")
     task.control = "user"
     task.status = Status.WAITING_USER
@@ -309,7 +332,10 @@ async def handoff(deps: AgentDeps, s: GraphState) -> dict:
         task.set_stage(Stage.AWAITING_USER_INPUT)
     await deps.store.audit(task.task_id, "handoff", {"kind": kind})
     deps.emit("handoff", task, state="requested", kind=kind)
-    return {"task": task, "outbox": [OutMessage(kind="handoff", template=f"handoff_{kind}")]}
+    out = [OutMessage(kind="handoff", template=f"handoff_{kind}")]
+    if steps:
+        out.append(steps)
+    return {"task": task, "outbox": out}
 
 
 async def finalize(deps: AgentDeps, s: GraphState) -> dict:

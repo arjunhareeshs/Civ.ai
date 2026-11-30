@@ -166,3 +166,18 @@ def test_same_question_is_not_asked_a_third_time():
     assert _no_progress(t, ask) == "question already asked twice"
     other = Decision(proposal=AskUser(slot="district", text_en="Which district?"), say_en="Which district?")
     assert _no_progress(t, other) is None  # a different question is fine
+
+
+def test_login_step_says_which_box_and_button():
+    """The user said 'I don't know how to log in': tell them the box and the button from the real page."""
+    from app.agent.nodes.acting import _on_screen_steps
+    from app.agent.state import BrowserObservation, FieldObs
+    from app.agent.templates import render
+
+    obs = BrowserObservation(url="https://portal.gov.in/login", fields=[
+        FieldObs(label="Enter Number", type="text"), FieldObs(label="Captcha", type="text")],
+        buttons=["Help", "Login With OTP"])
+    m = _on_screen_steps(obs)
+    assert m.template == "handoff_steps" and m.params == {"field": "Enter Number", "button": "Login With OTP"}
+    assert "'Enter Number'" in render(m.template, "ta", **m.params)
+    assert _on_screen_steps(BrowserObservation(url="x")) is None

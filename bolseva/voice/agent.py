@@ -52,6 +52,7 @@ from workflow import (BackendBusy, BackendError, BolsevaClient, EventFeed, Voice
                       build_tools)
 
 HERE = Path(__file__).resolve().parent
+load_dotenv(HERE.parent.parent / ".env")  # repo root (next to docker-compose.yml)
 load_dotenv(HERE.parent / ".env")
 load_dotenv(HERE / ".env")
 

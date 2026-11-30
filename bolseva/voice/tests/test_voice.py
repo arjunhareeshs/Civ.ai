@@ -94,11 +94,13 @@ def test_turn_handling_never_preempts_side_effecting_backend_turns():
 def test_voice_bank_switches_language_and_speaker():
     bank = voice_agent.VoiceBank(voice_agent.CONFIG)
     primary, _ = bank.engines[0]
-    assert bank.lang == "en-IN" and primary._opts.speaker == "priya"
+    speakers = voice_agent.CONFIG["tts"]["speakers"]
+    assert bank.lang == "en-IN" and primary._opts.speaker == speakers["en-IN"]
     bank.use("ta-IN")
     assert bank.lang == "ta-IN" and primary._opts.target_language_code == "ta-IN"
-    assert primary._opts.speaker == "kavitha"
-    assert bank.engines[1][0]._opts.speaker == "vijay_ta_narration"  # fallback voice switched too
+    assert primary._opts.speaker == speakers["ta-IN"]
+    fallback = voice_agent.CONFIG["tts"]["fallback"]["speakers"]["ta-IN"]
+    assert bank.engines[1][0]._opts.speaker == fallback  # fallback voice switched too
 
 
 def test_models_build_with_fallbacks():
@@ -210,7 +212,8 @@ async def test_unreachable_backend_raises_backend_error():
 async def test_tools_delegate_to_backend(backend):
     hooks = WorkflowHooks(BolsevaClient(backend.url, timeout_s=5), VoiceState(user_id="u1", lang="en-IN"))
     tools = {t.info.name: t for t in build_tools(hooks)}
-    assert set(tools) == {"help_with_service", "list_my_tasks", "check_task_status"}
+    assert set(tools) >= {"help_with_service", "list_my_tasks", "check_task_status", "approve_action",
+                          "browser_control"}
     assert await tools["help_with_service"]("I need old age pension") == "Sure, let me check. What is your name?"
     assert "old age pension - waiting_user" in await tools["list_my_tasks"]()
     await hooks.client.close()
@@ -313,12 +316,13 @@ async def test_event_feed_follows_the_backend_websocket(backend):
 async def test_joined_session_is_left_open_for_the_web_app(backend):
     from types import SimpleNamespace
 
-    ctx = SimpleNamespace(job=SimpleNamespace(metadata='{"session_id": "s9", "user_id": "web-1", "lang": "ta", '
+    ctx = SimpleNamespace(room=SimpleNamespace(metadata=""), job=SimpleNamespace(metadata='{"session_id": "s9", "user_id": "web-1", "lang": "ta", '
                                                        '"greeting": ["வணக்கம்"]}'))
     meta = voice_agent._dispatch(ctx)
     assert meta["session_id"] == "s9" and meta["greeting"] == ["வணக்கம்"]
-    assert voice_agent._dispatch(SimpleNamespace(job=SimpleNamespace(metadata=""))) == {}
-    assert voice_agent._dispatch(SimpleNamespace(job=SimpleNamespace(metadata="{bad"))) == {}
+    no_room = SimpleNamespace(metadata="")
+    assert voice_agent._dispatch(SimpleNamespace(room=no_room, job=SimpleNamespace(metadata=""))) == {}
+    assert voice_agent._dispatch(SimpleNamespace(room=no_room, job=SimpleNamespace(metadata="{bad"))) == {}
     hooks = WorkflowHooks(BolsevaClient(backend.url, timeout_s=5), VoiceState(user_id="?", lang="en-IN"))
     hooks.attach(meta["session_id"], meta["user_id"], meta["lang"])
     assert (hooks.state.session_id, hooks.state.user_id, hooks.state.lang) == ("s9", "web-1", "ta-IN")

@@ -25,11 +25,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = BACKEND_DIR.parent
-ENV_FILE = PROJECT_DIR / ".env"
+REPO_DIR = PROJECT_DIR.parent
+# One .env at the repository root (next to docker-compose.yml); bolseva/.env still works. Later wins.
+ENV_FILES = (PROJECT_DIR / ".env", REPO_DIR / ".env")
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ENV_FILES, env_file_encoding="utf-8", extra="ignore")
 
     app_env: Literal["dev", "test", "prod"] = "dev"
 
@@ -129,6 +131,18 @@ class Settings(BaseSettings):
     def tavily_key(self) -> str | None:
         k = self.tavily_api_key.get_secret_value().strip()
         return None if not k or k.startswith("your-") else k
+
+    def gemini_key_opt(self) -> str | None:
+        key = self.gemini_api_key.get_secret_value().strip()
+        return None if not key or key.startswith("your-") else key
+
+    def features(self) -> dict[str, bool]:
+        """Which features have their keys. The app runs without any; each feature says what it needs."""
+        return {
+            "ai": self.llm_provider == "mock" or bool(self.gemini_key_opt() or self.sarvam_key()),
+            "search": bool(self.tavily_key()),
+            "voice": bool(self.sarvam_key()) and self.livekit_ready(),
+        }
 
     def gemini_key(self) -> str:
         key = self.gemini_api_key.get_secret_value().strip()

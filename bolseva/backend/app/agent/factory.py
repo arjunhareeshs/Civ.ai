@@ -25,6 +25,7 @@ class App:
     browser_manager: object | None = None
     session_idle_s: float = 0
     voice: object | None = None   # api.voice_rooms.VoiceRooms when LiveKit is configured
+    features: dict | None = None  # {"ai", "search", "voice"}: which keys are set
     upload_max_bytes: int = 10 * 1024 * 1024
     _closed: bool = False
 
@@ -86,4 +87,4 @@ async def build_app(
                            api_key=settings.livekit_api_key,
                            api_secret=settings.livekit_api_secret.get_secret_value())
     return App(rt, SessionRuntime(rt), deps, manager, session_idle_s=settings.session_idle_timeout_s,
-               voice=voice, upload_max_bytes=settings.upload_max_mb * 1024 * 1024)
+               voice=voice, upload_max_bytes=settings.upload_max_mb * 1024 * 1024, features=settings.features())

@@ -6,7 +6,7 @@ import { BrowserLiveCard } from '../components/live/BrowserLiveCard';
 import { FileUploadCard } from '../components/artifacts/FileUploadCard';
 import { useConversationEvents } from '../hooks/useConversationEvents';
 import { useLiveKitVoice } from '../hooks/useLiveKitVoice';
-import { api, ApiError, Reply } from '../services/api';
+import { api, ApiError, Health, Reply } from '../services/api';
 import { AssistantState, SupportedLanguage } from '../types/conversation';
 import { FileUploadArtifact } from '../types/artifacts';
 import { IconMic, IconMicOff, IconCheckCircle, IconShield, IconVolume, IconVolumeOff } from '../components/icons/Vectors';
@@ -66,6 +66,7 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
   const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState<(FileUploadArtifact & { artifactId?: string })[]>([]);
   const [browserHidden, setBrowserHidden] = useState(false);
+  const [health, setHealth] = useState<Health | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const listEnd = useRef<HTMLDivElement>(null);
 
@@ -89,6 +90,11 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
     },
     [addMessage, isConnected],
   );
+
+  // Which features have their API keys: the app runs without any and says what is missing.
+  useEffect(() => {
+    api.health().then(setHealth).catch(() => setHealth(null));
+  }, []);
 
   // Open the conversation once; close it when the page goes away (the server also closes idle ones).
   useEffect(() => {
@@ -208,6 +214,10 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
   };
 
   const micButton = async () => {
+    if (!voice.active && health && !health.features.voice) {
+      setNotice(health.missing.find((m) => m.startsWith('Voice')) || 'Voice key not set.');
+      return;
+    }
     if (!voice.active) await voice.start();
     else await voice.toggleMic();
   };
@@ -240,6 +250,17 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
           </button>
         </div>
       </header>
+
+      {health && health.missing.length > 0 && (
+        <div role="status" className="mt-2 mx-auto max-w-2xl w-full rounded-xl border border-soft-amber bg-soft-amber-light px-4 py-2.5 text-xs text-charcoal">
+          <p className="font-bold mb-0.5">{language === 'ta' ? 'சில அம்சங்களுக்கு API key இல்லை' : 'Some features need an API key'}</p>
+          <ul className="list-disc pl-4 space-y-0.5">
+            {health.missing.map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <main className="flex-1 flex flex-col my-2 w-full overflow-y-auto min-h-0">
         {/* Voice presence + live captions */}

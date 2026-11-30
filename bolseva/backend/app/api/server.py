@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..agent.factory import App
+from ..agent.events import AgentEvent
 from ..agent.runtime import TaskBusy
 from ..tools.browser.live import LiveHub
 from ..workers.task_worker import TaskWorker
@@ -69,6 +70,13 @@ class VoiceIn(BaseModel):
     user_id: str
     lang: str | None = None
     session_id: str | None = None  # join this conversation (the web app's current session)
+
+
+MISSING = {
+    "ai": "AI key not set: add GEMINI_API_KEY (or SARVAM_API_KEY) to .env and restart.",
+    "search": "Search key not set: add TAVILY_API_KEY to .env for live research of official sources.",
+    "voice": "Voice key not set: add SARVAM_API_KEY to .env and restart to talk to BolSeva.",
+}
 
 
 def sniff_mime(data: bytes) -> str | None:
@@ -112,6 +120,7 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
     api.state.app = app_obj
     api.state.live = live
     sessions, store, memory = app_obj.sessions, app_obj.deps.store, app_obj.deps.memory
+    features = app_obj.features or {"ai": True, "search": True, "voice": True}
 
     if (FRONTEND_DIST / "assets").exists():
         api.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
@@ -126,7 +135,8 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
     async def health():
         db_ok = await store.ping()
         body = {"status": "ok" if db_ok else "degraded", "db": "ok" if db_ok else "down",
-                "database": store.dialect, "schema": store.database.schema_version}
+                "database": store.dialect, "schema": store.database.schema_version,
+                "features": features, "missing": [MISSING[k] for k, ok in features.items() if not ok]}
         return body if db_ok else JSONResponse(body, status_code=503)
 
     @api.get("/api/sessions/{sid}")
@@ -181,8 +191,8 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
 
     @api.post("/api/voice/sessions")
     async def voice_session(body: VoiceIn):
-        if app_obj.voice is None:
-            raise HTTPException(503, "voice is not configured (LIVEKIT_API_KEY / LIVEKIT_API_SECRET)")
+        if app_obj.voice is None or not features["voice"]:
+            raise HTTPException(503, MISSING["voice"])
         s = await memory.sessions.get(body.session_id) if body.session_id else None
         greeting: list[str] = []
         replies: list[dict] = []
@@ -231,6 +241,8 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
 
     @api.post("/api/sessions/{sid}/messages")
     async def message(sid: str, body: MessageIn):
+        if not features["ai"]:
+            raise HTTPException(503, MISSING["ai"])
         payload = {"stt_confidence": body.stt_confidence} if body.stt_confidence is not None else {}
         try:
             r = await sessions.say(sid, body.text, **payload)
@@ -298,6 +310,16 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
     @api.websocket("/ws/sessions/{sid}")
     async def session_events(ws: WebSocket, sid: str):
         await ws.accept()
+        # Snapshot first: after a reload or a resumed task the app must still show the open page.
+        s = await memory.sessions.get(sid)
+        t = await store.get_task(s.active_task_id) if s and s.active_task_id else None
+        if t and t.observation and t.observation.url:
+            snap = AgentEvent(type="browser", task_id=t.task_id, session_id=sid,
+                              data={"url": t.observation.url, "title": t.observation.title, "flags": t.observation.flags})
+            await ws.send_json(snap.model_dump())
+            if t.pending_handoff:
+                await ws.send_json(AgentEvent(type="handoff", task_id=t.task_id, session_id=sid,
+                                              data={"state": "requested", "kind": t.pending_handoff.kind}).model_dump())
         with app_obj.deps.bus.subscribe(f"session:{sid}") as q:
             try:
                 while True:

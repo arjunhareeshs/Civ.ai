@@ -111,7 +111,16 @@ export function getUserId(): string {
   }
 }
 
+export interface Health {
+  status: string;
+  db: string;
+  features: { ai: boolean; search: boolean; voice: boolean };
+  missing: string[];
+}
+
 export const api = {
+  health: () => call<Health>('/health'),
+
   startSession: (userId: string, lang: SupportedLanguage) =>
     call<SessionStartResponse>('/sessions', json({ user_id: userId, lang, channel: 'app' })),
 

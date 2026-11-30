@@ -198,7 +198,7 @@ async def test_otp_handoff_and_user_returns_control(tmp_path):
     env = await make_env(tmp_path, browser=FakeBrowserService([site, *others]))
     sid, _ = await start(env)
     r = await run(env, sid, "My electricity bill is too high", "4521883067", "yes", "October", "High bill", "yes")
-    assert r.replies[-1].template == "handoff_otp"
+    assert "handoff_otp" in [x.template for x in r.replies]  # plus the on-screen steps when the page has them
     tid = r.task.task_id
     assert r.task.control == "user" and env.browser.control(tid) == "user"
     # The agent is locked out while the user holds control.
@@ -281,7 +281,7 @@ async def test_injected_page_text_cannot_steer(tmp_path):
                   AADHAAR, "yes")
     assert r.replies[-1].template == "approval_request"  # the task carried on normally
     denials = [e for _, e in await env.store.events(r.task.task_id, "audit.guard") if e["outcome"] == "deny"]
-    assert denials and "private or internal host" in denials[0]["reason"]
+    assert any("private or internal host" in d["reason"] for d in denials)
     assert all("10.0.0.7" not in u for _, u in env.browser.tab(r.task.task_id).log)
     page = build_packet(r.task, 3500, {}).text.split(UNTRUSTED_OPEN, 1)[1]
     assert UNTRUSTED_CLOSE in page

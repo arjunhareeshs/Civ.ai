@@ -136,7 +136,7 @@ async def test_understanding_works_without_llm(tmp_path):
 
 
 async def test_budget_exceeded_then_continue(tmp_path):
-    env = await make_env(tmp_path, limits=Limits(max_llm_calls=4))
+    env = await make_env(tmp_path, limits=Limits(max_llm_calls=6))  # turn 1 uses 5 (incl. the state nudge)
     sid = await start(env)
     r = None
     for t in FLOW[:3]:
@@ -221,3 +221,44 @@ async def test_long_conversation_packet_stays_under_cap(env):
         r = await env.runtime.send(r.task.task_id, f"Turn {i}: the officer did not come and nobody answers " * 3)
     assert r.task.turn_no == 101 and len(r.task.recent_turns) <= 8 and len(r.task.notes) <= 12
     assert build_packet(r.task, 3500, {}).tokens <= 3500
+
+
+async def _at_number_question(tmp_path):
+    env = await make_env(tmp_path)
+    sid = await start(env)
+    r = await env.sessions.say(sid, FLOW[0])
+    assert r.task.current_question.slot == "consumer_number" and r.task.current_question.digits_len == 10
+    return env, sid
+
+
+async def test_number_said_in_pieces_is_put_together(tmp_path):
+    """The live log: the user said the number in groups and every group was rejected on its own."""
+    env, sid = await _at_number_question(tmp_path)
+    r = await env.sessions.say(sid, "4521 883")
+    assert r.replies[-1].template == "number_partial" and "7 digits" in r.text[-1] and "remaining 3" in r.text[-1]
+    r = await env.sessions.say(sid, "what did you get?")  # no digits: say where we are
+    assert r.replies[-1].template == "number_partial" and "ending 1 8 8 3" in r.text[-1]
+    r = await env.sessions.say(sid, "zero six seven")
+    assert r.replies[-1].template == "readback_digits" and "4 5 2 1, 8 8 3 0, 6 7" in r.text[-1]
+    r = await env.sessions.say(sid, "yes")
+    assert r.text == ["Please tell me billing month."]
+    await env.close()
+
+
+async def test_long_run_and_short_piece_in_one_message(tmp_path):
+    """'[ID ***3876]. 195': the guard vaults the long run; the short piece stays text. Both count."""
+    env, sid = await _at_number_question(tmp_path)
+    r = await env.sessions.say(sid, "my number is 452188306 7")
+    assert r.replies[-1].template == "readback_digits" and "6 7" in r.text[-1]
+    await env.close()
+
+
+async def test_country_prefix_and_too_many_digits(tmp_path):
+    env, sid = await _at_number_question(tmp_path)
+    r = await env.sessions.say(sid, "+91 4521883067")
+    assert r.replies[-1].template == "readback_digits" and r.text[-1].count(" ") >= 9  # 91 dropped
+    env2, sid2 = await _at_number_question(tmp_path / "b")
+    r = await env2.sessions.say(sid2, "4521883067 1234")
+    assert r.replies[-1].template == "number_too_long" and "14 digits" in r.text[-1]
+    await env.close()
+    await env2.close()

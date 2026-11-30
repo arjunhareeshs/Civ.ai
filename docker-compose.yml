@@ -1,0 +1,83 @@
+# BolSeva: voice helper for government services (Tamil + English).
+#
+#   docker compose up --build        then open  http://localhost:3000
+#
+# Starts WITHOUT any API keys: the app shows which feature needs which key. To enable them,
+# copy .env.example to .env and fill in GEMINI_API_KEY / SARVAM_API_KEY / TAVILY_API_KEY.
+#
+#   frontend        web app (nginx)                   http://localhost:3000   (proxies /api and /ws)
+#   backend         FastAPI + agent + browser          http://127.0.0.1:8000   (/api/health)
+#   voice-agent     LiveKit Agents: Silero VAD + Sarvam STT/TTS
+#   livekit-server  WebRTC media server                ws://localhost:7880
+
+x-env: &env
+  env_file:
+    - path: .env
+      required: false          # the app must start without a .env file
+
+x-livekit: &livekit            # dev defaults that match bolseva/livekit.yaml; override in .env
+  LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
+  LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-bolseva-local-dev-secret-change-me-32chars}
+  LIVEKIT_URL: ws://livekit-server:7880
+
+services:
+  frontend:
+    build: ./bolseva/frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend:
+    <<: *env
+    build: ./bolseva/backend
+    environment:
+      <<: *livekit
+      LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}   # what the user's browser connects to
+      DATA_DIR: /data
+      BROWSER_HEADLESS: "true"    # no display in a container; the app streams the live browser view
+    volumes:
+      - backend-data:/data
+    ports:
+      - "127.0.0.1:8000:8000"     # API has no login yet: localhost only (the web app reaches it via nginx)
+    shm_size: "1gb"               # Chromium needs more than the default 64 MB /dev/shm
+    depends_on:
+      livekit-server:
+        condition: service_healthy
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  voice-agent:
+    <<: *env
+    build: ./bolseva/voice
+    environment:
+      <<: *livekit
+      BOLSEVA_API_URL: http://backend:8000
+    depends_on:
+      livekit-server:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  livekit-server:
+    image: livekit/livekit-server:v1.13.11
+    command: ["--config", "/etc/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:-127.0.0.1}"]
+    volumes:
+      - ./bolseva/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"                    # signalling (browser and agents)
+      - "7881:7881"                    # WebRTC over TCP
+      - "50000-50100:50000-50100/udp"  # WebRTC media
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:7880/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  backend-data:

@@ -50,6 +50,11 @@ class PlaywrightBrowserService:
     async def set_control(self, task_id: str, who: str) -> None:
         tb = await self.manager.get(task_id)
         tb.control = who
+        if who == "user" and not self.manager.headless:
+            try:
+                await tb.page.bring_to_front()  # the real Chrome window comes up in front of the user
+            except Exception:  # noqa: BLE001 - focusing is a courtesy, never a failure
+                pass
 
     def control(self, task_id: str) -> str:
         tb = self.manager.peek(task_id)

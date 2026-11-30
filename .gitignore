@@ -1,0 +1,23 @@
+# Secrets: never commit real keys (copy .env.example to .env)
+.env
+.env.*
+!.env.example
+
+# Runtime state: database, vault key, user folders, caches
+bolseva/backend/data/
+bolseva/backend/.cache/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node
+node_modules/
+bolseva/frontend/dist/
+
+# Local recordings and OS files
+*.mp4
+.DS_Store
+Thumbs.db

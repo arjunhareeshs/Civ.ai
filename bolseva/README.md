@@ -6,11 +6,9 @@ A voice agent that helps people in Tamil Nadu with government schemes and servic
 
 ```
 bolseva/
-├── docker-compose.yml      full stack: livekit-server, backend, voice-agent, frontend
 ├── livekit.yaml            local LiveKit server config
-├── .env / .env.example     LiveKit + Sarvam keys (voice stack)
 ├── backend/                FastAPI + LangGraph agent + Playwright
-│   ├── Dockerfile, .env(.example), pyproject.toml, uv.lock
+│   ├── Dockerfile, pyproject.toml, uv.lock
 │   ├── data/               ALL runtime state (gitignored; /data volume in Docker)
 │   │   ├── agent.sqlite        tasks, events, sessions + messages (conversations), artifact index, vault
 │   │   ├── vault.key           dev-only encryption key (use VAULT_KEY in production)
@@ -50,9 +48,10 @@ Schema changes go in a new `backend/app/database/migrations/NNNN_name.sql`. They
 
 ## Run
 
-All settings live in ONE file: `.env` at the project root (copy `.env.example`).
-Fill in `GEMINI_API_KEY`, `TAVILY_API_KEY`, `SARVAM_API_KEY`; for Supabase set `DATABASE_URL`
-(Session pooler URI, port 5432). Empty `DATABASE_URL` = local SQLite in `backend/data/`.
+All commands run from the **repository root** (the folder that contains `bolseva/`). The one
+config file is `.env` there; copy `.env.example`. The app starts without it and shows which feature
+needs which key. For Supabase set `DATABASE_URL` (Session pooler URI, port 5432); empty means local
+SQLite in `bolseva/backend/data/`.
 
 ### Option A: Docker (everything)
 
@@ -60,20 +59,20 @@ Fill in `GEMINI_API_KEY`, `TAVILY_API_KEY`, `SARVAM_API_KEY`; for Supabase set `
 docker compose up --build -d
 docker compose ps          # wait until all four are "healthy"
 ```
-Open http://127.0.0.1:8080
+Open http://localhost:3000
 
 ### Option B: on this machine (4 terminals, for development)
 
 ```bash
-# 1. LiveKit
+# 1. LiveKit (repo root)
 docker compose up -d livekit-server
 # 2. Backend
-cd backend && uv sync && uv run playwright install chromium
+cd bolseva/backend && uv sync && uv run playwright install chromium
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
-# 3. Voice agent
-cd voice && .venv\Scripts\python agent.py start      # first time: python -m venv .venv; pip install -r requirements.txt; python agent.py download-files
+# 3. Voice agent (first time: python -m venv .venv; .venv\Scripts\pip install -r requirements.txt; .venv\Scripts\python agent.py download-files)
+cd bolseva/voice && .venv\Scripts\python agent.py start
 # 4. Web app
-cd frontend && npm install && npm run dev            # http://127.0.0.1:5173
+cd bolseva/frontend && npm install && npm run dev     # http://127.0.0.1:5173
 ```
 On a busy laptop the voice worker may refuse calls (CPU gate); start it with
 `VOICE_LOAD_THRESHOLD=0.999` for local testing.
@@ -81,8 +80,8 @@ On a busy laptop the voice worker may refuse calls (CPU gate); start it with
 ## Test
 
 ```bash
-cd backend && uv run pytest -q                       # 151 tests, offline (no credits)
-cd voice && .venv\Scripts\python -m pytest -q        # offline + live Sarvam (+ e2e when services run)
+cd bolseva/backend && uv run pytest -q                 # about 160 tests, offline (no credits)
+cd bolseva/voice && .venv\Scripts\python -m pytest -q  # offline + live Sarvam (+ e2e when services run)
 set PYTHONUTF8=1 && .venv\Scripts\python -m pytest -s tests/test_app_flow_e2e.py   # full web-app voice flow
 ```
 
