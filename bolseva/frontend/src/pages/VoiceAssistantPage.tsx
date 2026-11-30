@@ -118,7 +118,10 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
     return () => window.removeEventListener('pagehide', end);
   }, [sessionId]);
 
-  useEffect(() => listEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), [conv.messages.length]);
+  useEffect(() => {
+    // Block body: scrollIntoView returns a Promise in newer Chrome, and an effect may only return a cleanup.
+    listEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [conv.messages.length]);
   useEffect(() => {
     if (conv.liveBrowser) setBrowserHidden(false);
   }, [conv.liveBrowser?.taskId]);
@@ -245,7 +248,7 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
             <BolSevaOrb state={orbState} size={browser ? 'sm' : 'hero'} audioLevel={level} />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className={browser ? 'text-sm sm:text-base font-semibold text-charcoal truncate' : 'text-2xl sm:text-3xl font-bold text-charcoal leading-snug px-4'}>{subtitle}</h2>
+            <h2 className={browser ? 'text-sm sm:text-base font-semibold text-charcoal line-clamp-2' :'text-2xl sm:text-3xl font-bold text-charcoal leading-snug px-4'}>{subtitle}</h2>
             {conv.progressText && (orbState === 'working' || orbState === 'thinking') && (
               <p className="text-xs text-warm-gray mt-1 truncate">{conv.progressText}</p>
             )}
@@ -293,7 +296,7 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
           </div>
         )}
 
-        {uploads.length > 0 && (
+        {!browser && uploads.length > 0 && (
           <div className="w-full max-w-md mx-auto">
             {uploads.map((u) => (
               <FileUploadCard key={u.id} artifact={u} onRemove={() => removeUpload(u.id)} />
@@ -357,6 +360,8 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
       )}
 
       <footer className="pt-2 pb-1 shrink-0 z-20 space-y-3">
+        {/* Website mode is voice + browser only: no typing box. */}
+        {!browser && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -375,6 +380,7 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
             <SendHorizontal className="w-5 h-5" />
           </button>
         </form>
+        )}
 
         <div className="max-w-md mx-auto flex items-center justify-center gap-4">
           <input type="file" ref={fileInputRef} onChange={onFile} className="hidden" accept="image/jpeg,image/png,image/webp,application/pdf" />

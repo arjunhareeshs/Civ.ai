@@ -43,24 +43,56 @@ bolseva/
 
 When a session ends (`POST /api/sessions/{sid}/end`, a call hang-up, or `SESSION_IDLE_TIMEOUT_S` with no activity):
 1. its encrypted transcript is saved into the folder;
-2. the folder moves to `completed/<date>/<sid>/`;
+2. the folder moves to `users/<user>/sessions/completed/<date>/<sid>/`;
 3. `manifest.json` is written, listing ids, kinds and hashes but not the file contents.
 
-Schema changes go in a new `backend/app/database/migrations/NNNN_name.sql`. They are applied at startup and tracked with `PRAGMA user_version`.
+Schema changes go in a new `backend/app/database/migrations/NNNN_name.sql`. They are applied at startup and tracked per database (`migrations/sqlite/`, `migrations/postgres/`).
 
 ## Run
 
-```bash
-# Docker: whole stack
-docker compose up --build -d
-docker compose ps                     # wait for "healthy"
-# web app http://127.0.0.1:8080 · API http://127.0.0.1:8000/api/health · LiveKit ws://127.0.0.1:7880
+All settings live in ONE file: `.env` at the project root (copy `.env.example`).
+Fill in `GEMINI_API_KEY`, `TAVILY_API_KEY`, `SARVAM_API_KEY`; for Supabase set `DATABASE_URL`
+(Session pooler URI, port 5432). Empty `DATABASE_URL` = local SQLite in `backend/data/`.
 
-# Host: backend only
+### Option A: Docker (everything)
+
+```bash
+docker compose up --build -d
+docker compose ps          # wait until all four are "healthy"
+```
+Open http://127.0.0.1:8080
+
+### Option B: on this machine (4 terminals, for development)
+
+```bash
+# 1. LiveKit
+docker compose up -d livekit-server
+# 2. Backend
 cd backend && uv sync && uv run playwright install chromium
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
-
-# Tests
-cd backend && uv run pytest -q
-cd voice && .venv/Scripts/python -m pytest -q    # Windows path; .venv/bin/python on Linux/macOS
+# 3. Voice agent
+cd voice && .venv\Scripts\python agent.py start      # first time: python -m venv .venv; pip install -r requirements.txt; python agent.py download-files
+# 4. Web app
+cd frontend && npm install && npm run dev            # http://127.0.0.1:5173
 ```
+On a busy laptop the voice worker may refuse calls (CPU gate); start it with
+`VOICE_LOAD_THRESHOLD=0.999` for local testing.
+
+## Test
+
+```bash
+cd backend && uv run pytest -q                       # 151 tests, offline (no credits)
+cd voice && .venv\Scripts\python -m pytest -q        # offline + live Sarvam (+ e2e when services run)
+set PYTHONUTF8=1 && .venv\Scripts\python -m pytest -s tests/test_app_flow_e2e.py   # full web-app voice flow
+```
+
+### Manual check in the browser
+1. Open the web app: the greeting appears, `/api/health` shows `"db":"ok"`.
+2. Type "I want to apply for old age pension in Tamil Nadu" -> an answer from official sources.
+3. Tap the mic: allow the microphone, BolSeva speaks; say the same request -> spoken answer,
+   with "I'm checking the official process" while it works.
+4. Say "தமிழ்ல பேசுங்க, என்ன டாக்குமெண்ட்ஸ் வேணும்?" -> answer in Tamil.
+5. Paper-clip: attach a photo or PDF -> card shows "Uploaded"; file is in
+   `backend/data/users/<your id>/uploads/` (encrypted) and in `GET /api/users/<id>/uploads`.
+6. If the agent opens a website, the live browser panel streams it; "Take over" gives you the mouse.
+7. "My Tasks" lists your real tasks. End the call with the red phone button.

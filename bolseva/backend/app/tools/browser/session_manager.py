@@ -66,7 +66,7 @@ class BrowserSessionManager:
             w, h = self.viewport
             context = await self._browser.new_context(
                 accept_downloads=False, service_workers="block", viewport={"width": w, "height": h},
-                storage_state=storage_state, locale="en-IN",
+                storage_state=storage_state, locale="en-IN", timezone_id="Asia/Kolkata",
             )
             page = await context.new_page()
             tb = TaskBrowser(task_id, context, page, NetworkRecorder())

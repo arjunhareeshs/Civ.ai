@@ -1,0 +1,45 @@
+# Tamil (script) and Tanglish (romanised Tamil). Review with a native speaker.
+digits:
+  "0": [பூஜ்ஜியம், பூஜ்யம், சைபர், ஜீரோ, poojiyam, pujyam, saibar]
+  "1": [ஒன்று, ஒண்ணு, ஒன்னு, onnu, ondru, onru]
+  "2": [இரண்டு, ரெண்டு, rendu, irandu]
+  "3": [மூன்று, மூணு, moonu, munu, moondru]
+  "4": [நான்கு, நாலு, naalu, nalu, naangu, nangu]
+  "5": [ஐந்து, அஞ்சு, anju, anchu, aindhu, ainthu]
+  "6": [ஆறு, aaru, aru]
+  "7": [ஏழு, ezhu, elu]
+  "8": [எட்டு, ettu]
+  "9": [ஒன்பது, onbadhu, onpathu, ombadhu]
+multipliers: {rettai: 2, ரெட்டை: 2}
+months:
+  1: [ஜனவரி, janavari]
+  2: [பிப்ரவரி, ஃபிப்ரவரி, pebravari]
+  3: [மார்ச், maarch]
+  4: [ஏப்ரல், epral]
+  5: [மே, mei]
+  6: [ஜூன், joon]
+  7: [ஜூலை, julai]
+  8: [ஆகஸ்ட், agast]
+  9: [செப்டம்பர், sebtambar]
+  10: [அக்டோபர், aktubar, aktobar, oktobar]
+  11: [நவம்பர், navambar]
+  12: [டிசம்பர், disambar]
+"yes": [ஆமா, ஆமாம், சரி, ஓகே, பண்ணுங்க, செய்யுங்க, aamaa, aama, aamam, amam, sari, seri, panunga, pannunga, seyyunga]
+yes_phrases: [சரி பண்ணுங்க, அனுப்புங்க]
+"no": [இல்ல, இல்லை, வேண்டாம், வேணாம், தப்பு, illa, illai, venaam, vendam, vendaam]
+hedges: [theriyala, therila, தெரியல, தெரியாது, ஒருவேளை, oruvelai]
+dont_know: [theriyala, therila, theriyadhu, தெரியல, தெரியாது, கிடைக்கல, kidaikala]
+commands:
+  switch_ta: [tamil la pesu, tamil le pesu, tamilla pesu, தமிழ்ல பேசு, தமிழில் பேசு, தமிழ்ல சொல்லு]
+  switch_en: [english la pesu, english le pesu, இங்கிலீஷ்ல பேசு, ஆங்கிலத்தில் பேசு, english-ல பேசு, english ல பேசு]
+  human: [manushan, யாராவது மனுஷங்க, மனிதரிடம் பேச, ஆள்கிட்ட பேச]
+  repeat: [thirumba sollu, marupadiyum sollu, மறுபடியும் சொல்லு, திரும்ப சொல்லு, மறுபடி சொல்லுங்க]
+  back: [pinnadi po, பின்னாடி போ, முன்னாடி கேள்வி]
+  stop: [niruthu, nirutthu, நிறுத்து, நிறுத்துங்க]
+  tasks: [en velaigal, என் வேலைகள், என் வேலை என்ன ஆச்சு]
+emergency: [மாரடைப்பு, நெஞ்சு வலி, விபத்து, ரத்தம், தீ பிடிச்ச, மயக்கம், பாம்பு கடி, nenju vali, vibathu]
+# Romanised Tamil markers: two or more in a sentence => Tanglish speaker.
+markers: [enna, ennoda, en, enaku, enakku, venum, vendum, pannanum, pannunga, panna, illa, illai, irukku, iruku,
+          romba, konjam, sollu, sollunga, eppadi, epdi, enga, inga, anga, theriyala, therila, seri, sari, aama,
+          aamaa, vandhuchu, vanthuchu, kattanum, adhigam, athigam, kudukanum, naan, neenga, unga, pesu, kaasu,
+          panam, veedu, vela, kitta, ku, la, le, da, pa, nga]

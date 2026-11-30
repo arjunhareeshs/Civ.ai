@@ -41,8 +41,9 @@ async def execute(deps: AgentDeps, s: GraphState) -> dict:
         return {"task": task, "result": ToolResult(ok=True), "before": task.observation, "route": "verify"}
 
     if isinstance(p, Research):
-        task.service = task.service or p.service
-        task.region = task.region or p.region
+        if p.refresh or not task.service:  # the request changed: research is about the new service now
+            task.service = p.service
+        task.region = p.region or task.region
         if not p.refresh:
             cached = await deps.memory.knowledge.get(p.service, p.region or task.region)
             if cached is not None:

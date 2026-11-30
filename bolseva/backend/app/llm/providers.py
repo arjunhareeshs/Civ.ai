@@ -225,3 +225,146 @@ class MockProvider:
         text = self._next(req)
         for i in range(0, len(text), 8):
             yield text[i : i + 8]
+
+
+# -- Sarvam (Indian languages; OpenAI-style chat API) -----------------------------------------
+
+SARVAM_API = "https://api.sarvam.ai"
+_SARVAM_V1_MODELS = {"sarvam-105b-conversations"}  # every other Sarvam model is served on /v2
+_SARVAM_REASONING_MODELS = {"sarvam-105b", "gemma4", "glm5.2"}
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
+
+
+class SarvamProvider:
+    """Sarvam chat completions (sarvam-105b: strong in Tamil, English and other Indian languages).
+
+    Used as the fallback when Gemini is overloaded, or as the main provider. Reasoning is switched
+    off on /v2 (it adds seconds before the first token); JSON is requested in the instructions
+    because the API has no schema mode, and the client's repair step catches the rest.
+    """
+
+    name = "sarvam"
+
+    def __init__(self, api_key: str, base_url: str = SARVAM_API):
+        import httpx
+
+        self._httpx = httpx
+        self._base = base_url.rstrip("/")
+        self._client = httpx.AsyncClient(headers={"api-subscription-key": api_key}, timeout=None)
+
+    def _url(self, model: str) -> str:
+        return f"{self._base}/{'v1' if model in _SARVAM_V1_MODELS else 'v2'}/chat/completions"
+
+    def _body(self, req: Request, model: str, stream: bool) -> dict:
+        system = req.system or ""
+        if req.schema is not None:
+            import json as _json
+
+            system += ("\n\nReply with ONLY one JSON object (no prose, no code fences) that matches this "
+                       "JSON schema:\n" + _json.dumps(req.schema.model_json_schema(), ensure_ascii=False))
+        msgs = ([{"role": "system", "content": system.strip()}] if system.strip() else []) + [
+            {"role": m.role, "content": m.content} for m in req.messages]
+        # Sarvam writes longer JSON than Gemini for the same task; a cut-off object costs a repair
+        # round trip, so structured requests get double the room.
+        max_tokens = min(req.max_output_tokens * 2, 4096) if req.schema is not None else req.max_output_tokens
+        body: dict = {"model": model, "messages": msgs, "temperature": req.temperature,
+                      "max_tokens": max_tokens, "stream": stream}
+        if model in _SARVAM_REASONING_MODELS and model not in _SARVAM_V1_MODELS:
+            body["reasoning_effort"] = "none"
+        return body
+
+    async def generate(self, req: Request, model: str) -> LLMResponse:
+        start = time.perf_counter()
+        try:
+            r = await asyncio.wait_for(self._client.post(self._url(model), json=self._body(req, model, False)),
+                                       timeout=req.timeout_s)
+        except Exception as e:  # noqa: BLE001 - mapped below
+            raise self._map_exc(e, model) from e
+        self._raise_for(r, model)
+        data = r.json()
+        text = _THINK_RE.sub("", (data.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
+        if not text:
+            raise TransientError(f"{model} returned no text")
+        u = data.get("usage") or {}
+        return LLMResponse(text=text, model=f"sarvam:{model}",
+                           usage=Usage(input_tokens=u.get("prompt_tokens", 0) or 0,
+                                       output_tokens=u.get("completion_tokens", 0) or 0),
+                           latency_ms=int((time.perf_counter() - start) * 1000))
+
+    async def stream(self, req: Request, model: str) -> AsyncIterator[str]:
+        import json as _json
+
+        try:
+            async with self._client.stream("POST", self._url(model), json=self._body(req, model, True),
+                                           timeout=req.timeout_s) as r:
+                if r.status_code >= 400:
+                    await r.aread()
+                    self._raise_for(r, model)
+                in_think = False
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        return
+                    delta = ((_json.loads(payload).get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                    if "<think>" in delta:
+                        in_think = True
+                    if in_think:
+                        if "</think>" in delta:
+                            in_think, delta = False, delta.split("</think>", 1)[1]
+                        else:
+                            continue
+                    if delta:
+                        yield delta
+        except LLMError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise self._map_exc(e, model) from e
+
+    def _raise_for(self, r, model: str) -> None:
+        code = r.status_code
+        if code < 400:
+            return
+        msg = r.text[:300]
+        if code == 429:
+            ra = r.headers.get("retry-after")
+            raise RateLimitError(f"sarvam:{model} rate limited", retry_after=float(ra) if ra and ra.isdigit() else None)
+        if code >= 500:
+            raise TransientError(f"sarvam:{model} server error {code}")
+        raise InvalidRequestError(f"sarvam:{model}: {code} {msg}", status=code)
+
+    def _map_exc(self, e: Exception, model: str) -> LLMError:
+        if isinstance(e, TimeoutError | self._httpx.TimeoutException):
+            return TransientError(f"sarvam:{model} timed out", timeout=True)
+        if isinstance(e, self._httpx.TransportError):
+            return TransientError(f"sarvam:{model} network error: {type(e).__name__}")
+        return LLMError(f"sarvam:{model}: unexpected {type(e).__name__}: {e}")
+
+
+class RoutedProvider:
+    """Sends `sarvam:<model>` to Sarvam and every other model id to the primary provider.
+
+    Keeps the primary's name, so the response cache and quota counters stay where they were."""
+
+    def __init__(self, primary: Provider | None, sarvam: SarvamProvider | None):
+        self._primary, self._sarvam = primary, sarvam
+        self.name = primary.name if primary else "sarvam"
+
+    def _pick(self, model: str):
+        if model.startswith("sarvam:"):
+            if self._sarvam is None:
+                raise InvalidRequestError(f"{model}: SARVAM_API_KEY is not set", status=404)
+            return self._sarvam, model.split(":", 1)[1]
+        if self._primary is None:
+            raise InvalidRequestError(f"{model}: GEMINI_API_KEY is not set", status=404)
+        return self._primary, model
+
+    async def generate(self, req: Request, model: str) -> LLMResponse:
+        p, m = self._pick(model)
+        return await p.generate(req, m)
+
+    async def stream(self, req: Request, model: str) -> AsyncIterator[str]:
+        p, m = self._pick(model)
+        async for piece in p.stream(req, m):
+            yield piece

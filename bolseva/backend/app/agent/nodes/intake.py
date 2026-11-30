@@ -327,6 +327,59 @@ async def _bind_secret(deps: AgentDeps, task: TaskState, slot: str, digits_len: 
                               params={"last4": " ".join(sec["masked"][-4:])}))
 
 
+_PLACEHOLDER = re.compile(r"\[ID [^\]]*\]")
+
+
+async def _turn_digits(deps: AgentDeps, text: str, secrets: list[dict]) -> str:
+    """All digits the user said this turn, in order: vaulted runs are put back where they were
+    ("[ID ***3876]. 195" -> the full number), spoken words count ("double eight")."""
+    values = [await deps.vault.resolve(sec["ref"]) for sec in secrets if sec.get("shape") == "digits"]
+    it = iter(values)
+    restored = _PLACEHOLDER.sub(lambda m: f" {next(it, '')} ", text)
+    return parsers.extract_digits(restored)
+
+
+def _strip_prefix(digits: str, n: int) -> str:
+    """A country / trunk prefix in front of a number of the right length: 91XXXXXXXXXX, 0XXXXXXXXXX."""
+    if len(digits) == n + 2 and digits.startswith("91"):
+        return digits[2:]
+    if len(digits) == n + 1 and digits.startswith("0"):
+        return digits[1:]
+    return digits
+
+
+async def _collect_number(deps: AgentDeps, task: TaskState, q: Question, text: str, secrets: list[dict],
+                          out: list[OutMessage]) -> bool:
+    """Answer an open number question, also when the number comes in several pieces.
+
+    Returns True when this turn was handled here (complete, partial or too long)."""
+    n = q.digits_len
+    said = await _turn_digits(deps, text, secrets)
+    have = await deps.vault.resolve(q.partial_ref) if q.partial_ref else ""
+    if not said:
+        if not have:
+            return False  # not a number answer; the normal path handles it
+        # "What did you get?" while we hold part of the number: say where we are.
+        out.append(OutMessage(template="number_partial",
+                              params={"have": len(have), "need": n - len(have), "last": " ".join(have[-4:])}))
+        return True
+    said = _strip_prefix(said, n)
+    digits = said if len(said) >= n else _strip_prefix(have + said, n)  # a full number restarts the count
+    if len(digits) < n:
+        q.partial_ref = (await deps.vault.put(task.task_id, "partial", digits)).ref
+        out.append(OutMessage(template="number_partial",
+                              params={"have": len(digits), "need": n - len(digits), "last": " ".join(digits[-4:])}))
+        return True
+    q.partial_ref = None
+    if len(digits) > n:
+        q.attempts += 1
+        out.append(OutMessage(template="number_too_long", params={"heard": len(digits), "n": n}))
+        return True
+    ref = await deps.vault.put(task.task_id, "id", digits)
+    await _bind_secret(deps, task, q.slot, n, {"ref": ref.ref, "masked": ref.masked, "shape": "digits"}, out)
+    return True
+
+
 def _secret_target(task: TaskState, q: Question | None, und: Understanding, sec: dict) -> tuple[str, int | None] | None:
     """Which slot is this protected value for? The open question first, then the LLM's slot updates."""
     if q and q.slot and (q.purpose == "readback" or (q.purpose == "slot" and (
@@ -368,6 +421,9 @@ async def update_facts(deps: AgentDeps, s: GraphState) -> dict:
         return done("apply_approval")
 
     secrets = s.get("secrets_in_turn") or []
+    if q and q.purpose == "slot" and q.kind == "number" and q.digits_len:
+        if await _collect_number(deps, task, q, text, secrets, out):
+            return done("compose")
     if secrets:
         sec = secrets[0]
         if (target := _secret_target(task, q, und, sec)) is not None:

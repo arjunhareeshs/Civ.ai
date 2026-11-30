@@ -134,3 +134,35 @@ def test_long_replies_are_shortened_not_dropped():
     short = _shorten(text)
     assert _valid(short, "en") and "old age pension" in short and "Shall I help you apply?" in short
     assert all(len(x.split()) <= MAX_SENTENCE_WORDS for x in short.split(". "))
+
+
+def test_repeated_reply_is_rejected_so_the_planner_moves_on():
+    """The planner said 'you can change it online on UIDAI' again and again instead of acting."""
+    from app.agent.nodes.reasoning import _already_said
+    from app.agent.state import TaskState, Turn
+
+    t = TaskState(user_id="u1")
+    t.recent_turns = [Turn(role="user", text_en="help me change my address"),
+                      Turn(role="agent", text_en="You can change your address online through the UIDAI website.")]
+    assert _already_said(t, "You can change your address online on the UIDAI website.")
+    assert not _already_said(t, "Opening the official address update page now.")
+    assert not _already_said(t, "Okay.")  # short acknowledgements may repeat
+
+
+def test_same_question_is_not_asked_a_third_time():
+    """'Please enter your 12-digit Aadhaar number' was asked again and again while the user asked
+    to see the browser; after two unanswered asks the planner must respond to what was said."""
+    from app.agent.nodes.reasoning import _no_progress
+    from app.agent.proposals import AskUser, Decision
+    from app.agent.state import Question, TaskState
+
+    t = TaskState(user_id="u1")
+    ask = Decision(proposal=AskUser(slot="aadhaar_number", question_kind="number", text_en="Your Aadhaar number?"),
+                   say_en="Please enter your 12-digit Aadhaar number.")
+    assert _no_progress(t, ask) is None  # first time: fine
+    t.current_question = Question(slot="aadhaar_number", kind="number", text_en="?", purpose="slot", attempts=0)
+    assert _no_progress(t, ask) is None  # asking once more after one miss: fine
+    t.current_question.attempts = 1
+    assert _no_progress(t, ask) == "question already asked twice"
+    other = Decision(proposal=AskUser(slot="district", text_en="Which district?"), say_en="Which district?")
+    assert _no_progress(t, other) is None  # a different question is fine

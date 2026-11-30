@@ -21,7 +21,9 @@ export const useBrowserLiveMode = ({ taskId, canvasRef, initialControl = 'agent'
   const wsRef = useRef<WebSocket | null>(null);
   const frames = useRef(0);
 
-  useEffect(() => setControl(initialControl), [initialControl]);
+  useEffect(() => {
+    setControl(initialControl);
+  }, [initialControl]);
 
   useEffect(() => {
     if (!taskId) return;

@@ -50,6 +50,7 @@ class LLMClient:
         *,
         fast_model: str,
         smart_model: str,
+        fallback_models: list[str] | None = None,
         timeout_s: float = 20.0,
         max_retries: int = 2,
         max_concurrency: int = 4,
@@ -58,12 +59,15 @@ class LLMClient:
         max_retry_wait_s: float = 3.0,
         backoff_base_s: float = 0.5,
         cooldown_s: float = 180.0,
+        max_budget_wait_s: float = 45.0,
     ):
         self._provider = provider
         self._guard = guard
         self._cache = cache
         self._fast = fast_model
         self._smart = smart_model
+        # Tried after fast + smart (e.g. another provider when Gemini is overloaded).
+        self._fallbacks = list(fallback_models or [])
         self._timeout = timeout_s
         self._max_retries = max_retries
         self._sem = asyncio.Semaphore(max_concurrency)
@@ -74,6 +78,8 @@ class LLMClient:
         # Circuit breaker: a model that just failed (overloaded, timing out) is skipped for a
         # while, so every call does not pay the timeout again and burn its daily quota.
         self._cooldown_s = cooldown_s
+        # Every model refused by a per-minute limit: wait for the first to free up (once) instead of failing.
+        self._max_budget_wait = max_budget_wait_s
         self._cool_until: dict[str, float] = {}
         self._fails: dict[str, int] = {}  # consecutive transient failures per model
 
@@ -168,7 +174,17 @@ class LLMClient:
             return
 
         last: LLMError | None = None
-        for model in self._chain(prefer):
+        frees_in: float | None = None
+        chain = self._chain(prefer)
+        retried = False
+        i = 0
+        while i < len(chain) or (not retried and frees_in is not None):
+            if i >= len(chain):  # every model refused by a per-minute limit: wait once, go again
+                retried = True
+                await self._wait_for_budget(frees_in)
+                chain, i, frees_in = self._chain(prefer), 0, None
+            model = chain[i]
+            i += 1
             attempt = 0
             while True:
                 started, parts = False, []
@@ -186,6 +202,7 @@ class LLMClient:
                     if started:
                         raise
                     last = e
+                    frees_in = self._frees_in(e, frees_in)
                     wait = self._decide(e, model, attempt)
                     if wait is None:
                         break
@@ -200,7 +217,7 @@ class LLMClient:
 
     def _chain(self, prefer: Prefer) -> list[str]:
         order = [self._fast, self._smart] if prefer == "fast" else [self._smart, self._fast]
-        order = list(dict.fromkeys(order))  # drop the duplicate if both are the same model
+        order = list(dict.fromkeys(order + self._fallbacks))  # no duplicates; fallbacks last
         now = time.monotonic()
         healthy = [m for m in order if self._cool_until.get(m, 0) <= now]
         return healthy or order  # if every model is cooling down, still try rather than fail
@@ -243,7 +260,29 @@ class LLMClient:
         )
 
     async def _run(self, req: Request, prefer: Prefer) -> LLMResponse:
+        for first_pass in (True, False):
+            last, frees_in = await self._run_chain(req, prefer)
+            if isinstance(last, LLMResponse):
+                return last
+            if first_pass and frees_in is not None:
+                await self._wait_for_budget(frees_in)
+                continue
+            raise last or LLMError("no model available")
+        raise LLMError("no model available")
+
+    async def _wait_for_budget(self, seconds: float) -> None:
+        log.info("llm every model is at its per-minute limit; waiting %.0fs for the first to free up", seconds)
+        await asyncio.sleep(seconds + 0.25)
+
+    def _frees_in(self, e: LLMError, current: float | None) -> float | None:
+        if isinstance(e, BudgetExceededError) and e.retry_after is not None and e.retry_after <= self._max_budget_wait:
+            return e.retry_after if current is None else min(current, e.retry_after)
+        return current
+
+    async def _run_chain(self, req: Request, prefer: Prefer):
+        """One pass over the model chain: (response, None) or (last error, seconds until a limit frees)."""
         last: LLMError | None = None
+        frees_in: float | None = None
         for model in self._chain(prefer):
             attempt = 0
             while True:
@@ -257,15 +296,16 @@ class LLMClient:
                         model, resp.latency_ms, resp.usage.input_tokens,
                         resp.usage.output_tokens, self._guard.remaining_today(model),
                     )
-                    return resp
+                    return resp, None
                 except LLMError as e:
                     last = e
+                    frees_in = self._frees_in(e, frees_in)
                     wait = self._decide(e, model, attempt)
                     if wait is None:
                         break
                     attempt += 1
                     await asyncio.sleep(wait)
-        raise last or LLMError("no model available")
+        return last, frees_in
 
     def _decide(self, e: LLMError, model: str, attempt: int) -> float | None:
         """Seconds to wait before retrying the same model, None to move to the next model.
@@ -293,8 +333,9 @@ class LLMClient:
                 return None
             return self._backoff(attempt) if can_retry else None
         if isinstance(e, InvalidRequestError) and e.status == 404:
-            log.error("llm model not found: %s", model)
-            return None  # wrong model name; the other model may still work
+            log.error("llm model not found: %s (skipped for 1 hour)", model)
+            self._trip(model, 3600)  # a wrong name stays wrong: stop paying for it on every call
+            return None  # the other models may still work
         raise e
 
     def _backoff(self, attempt: int) -> float:

@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     llm_max_output_tokens: int = 1024
     llm_temperature: float = 0.3
     llm_thinking: Literal["minimal", "low", "default"] = "minimal"
+    # Tried when the fast and smart models fail (overloaded / timing out). "sarvam:<model>" ids use
+    # SARVAM_API_KEY; plain ids use Gemini. Comma-separated; empty = no fallback.
+    llm_fallback_models: str = "sarvam:sarvam-105b"
+    llm_fallback_rpm: int = 20
+    llm_fallback_rpd: int = 300
+    sarvam_api_key: SecretStr = SecretStr("")
     llm_cache_enabled: bool = True
     llm_cache_ttl_s: int = 7 * 24 * 3600
 
@@ -112,6 +118,13 @@ class Settings(BaseSettings):
 
     def dev_hosts(self) -> list[str]:
         return [d.strip() for d in self.agent_dev_hosts.split(",") if d.strip()]
+
+    def llm_fallbacks(self) -> list[str]:
+        return [m.strip() for m in self.llm_fallback_models.split(",") if m.strip()]
+
+    def sarvam_key(self) -> str | None:
+        k = self.sarvam_api_key.get_secret_value().strip()
+        return None if not k or k.startswith("your-") else k
 
     def tavily_key(self) -> str | None:
         k = self.tavily_api_key.get_secret_value().strip()

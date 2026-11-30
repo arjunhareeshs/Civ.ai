@@ -7,6 +7,8 @@ T = {
     "greeting": "Hello! I'm BolSeva. What can I help you with today?",
     "readback_digits": "You said {digits}. Is that right?",
     "readback_masked": "I have the number ending in {last4}. Is that right?",
+    "number_partial": "I have {have} digits so far, ending {last}. Please say the remaining {need}.",
+    "number_too_long": "I heard {heard} digits, but it should be {n}. Please say it again, slowly.",
     "invalid_digits": "One number seems missing. I need {n} digits. Please say it again.",
     "number_mismatch": "I'm not sure I heard the numbers right. Please say them slowly.",
     "fact_updated": "Okay, I changed it.",

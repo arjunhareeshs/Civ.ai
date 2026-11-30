@@ -9,7 +9,8 @@ Return JSON only, matching the schema:
 - answer_kind: answer | yes | no | dont_know | question | new_goal | other.
 - confusion: true if the user seems lost or did not understand the question.
 - confidence: 0..1, how sure you are of text_en and the slot values.
-- distress: true if the user is upset, angry or crying.
+- distress: true only if the user is in real distress (crying, desperate, scared, in a crisis about their
+  life or money). Annoyance at BolSeva ("I already told you", "count properly", "hey") is NOT distress.
 - emergency: true only for a medical emergency, accident, fire, violence or danger to life.
 - region: the Indian state or district if the user mentioned one, else null.
 

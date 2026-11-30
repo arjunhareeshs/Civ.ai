@@ -7,7 +7,7 @@ from functools import lru_cache
 from ..config import Settings, get_settings
 from .cache import ResponseCache
 from .client import LLMClient
-from .providers import GeminiProvider, MockProvider, Provider
+from .providers import GeminiProvider, MockProvider, Provider, RoutedProvider, SarvamProvider
 from .rate_limiter import Limits, UsageGuard
 from .types import (
     BudgetExceededError,
@@ -28,11 +28,22 @@ __all__ = [
 
 
 def build_llm(settings: Settings, provider: Provider | None = None) -> LLMClient:
+    fallbacks = settings.llm_fallbacks()
     if provider is None:
-        if settings.llm_provider == "gemini":
-            provider = GeminiProvider(settings.gemini_key(), settings.llm_thinking)
+        if settings.llm_provider == "mock":
+            provider, fallbacks = MockProvider(), []
         else:
-            provider = MockProvider()
+            # Gemini serves plain model ids, Sarvam serves "sarvam:<model>" ids. Either can be
+            # the main provider (LLM_FAST_MODEL / LLM_SMART_MODEL) or the fallback (LLM_FALLBACK_MODELS).
+            models = [settings.llm_fast_model, settings.llm_smart_model, *fallbacks]
+            needs_gemini = any(not m.startswith("sarvam:") for m in models)
+            sarvam_key = settings.sarvam_key()
+            if not sarvam_key:
+                fallbacks = [m for m in fallbacks if not m.startswith("sarvam:")]
+            provider = RoutedProvider(
+                GeminiProvider(settings.gemini_key(), settings.llm_thinking) if needs_gemini else None,
+                SarvamProvider(sarvam_key) if sarvam_key else None,
+            )
 
     fast = Limits(settings.llm_fast_rpm, settings.llm_fast_rpd)
     smart = Limits(settings.llm_smart_rpm, settings.llm_smart_rpd)
@@ -41,6 +52,8 @@ def build_llm(settings: Settings, provider: Provider | None = None) -> LLMClient
         limits = {settings.llm_fast_model: Limits(min(fast.rpm, smart.rpm), min(fast.rpd, smart.rpd))}
     else:
         limits = {settings.llm_fast_model: fast, settings.llm_smart_model: smart}
+    for m in fallbacks:
+        limits.setdefault(m, Limits(settings.llm_fallback_rpm, settings.llm_fallback_rpd))
     state = settings.llm_state_dir
     # Mock calls get their own counter file so they never eat the real daily budget.
     guard = UsageGuard(state / f"llm_usage.{provider.name}.json", limits)
@@ -52,6 +65,7 @@ def build_llm(settings: Settings, provider: Provider | None = None) -> LLMClient
         cache,
         fast_model=settings.llm_fast_model,
         smart_model=settings.llm_smart_model,
+        fallback_models=fallbacks,
         timeout_s=settings.llm_timeout_s,
         max_retries=settings.llm_max_retries,
         max_concurrency=settings.llm_max_concurrency,

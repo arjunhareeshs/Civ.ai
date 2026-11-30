@@ -3,6 +3,7 @@ remember | respond | switch_task | execute ..."""
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from datetime import timedelta
@@ -71,6 +72,60 @@ async def decide(deps: AgentDeps, s: GraphState) -> dict:
     return {"task": task, "decision": decision, "assist": None, "inner_steps": steps + 1, "route": "guard"}
 
 
+REPEAT_HINT = ("You already told the user this. Do NOT say it again. Move the task forward instead: if the "
+               "user's latest request differs from PROCEDURE (another service, or online when PROCEDURE is "
+               "offline-only), use research with refresh=true for the new request; if they asked you to help "
+               "or do it and an official online URL is known, take a browser navigate step; otherwise ask ONE "
+               "new question or complete.")
+
+
+PROGRESS_HINTS = {
+    "repeats an earlier reply": REPEAT_HINT,
+    "region unknown": (
+        "Do not research yet: the user's state is not known and many services differ by state (electricity, "
+        "ration, certificates, land, pensions). ask_user which state they live in. For a national service "
+        "(Aadhaar, passport, PAN, income tax), research with region=\"India\"."),
+    "question already asked twice": (
+        "You asked this question twice and the user did not answer it. Do NOT ask it again. Respond to what "
+        "the user actually said (they may want something else, e.g. to see the website), or take a different "
+        "step: open the official page, explain the offline way, or offer the helpline."),
+}
+
+
+def _no_progress(task, d) -> str | None:
+    """A step that would not move the task forward, or would ask too much too early."""
+    p = d.proposal
+    if p.kind == "respond" and _already_said(task, d.say_en):
+        return "repeats an earlier reply"
+    if p.kind == "research" and not (p.region or task.region) and not task.progress.region_nudged:
+        task.progress.region_nudged = True  # a nudge, once: a national service may still go ahead
+        return "region unknown"
+    if p.kind == "ask_user":
+        q = task.current_question
+        if q and p.slot and q.slot == p.slot and q.purpose == "slot" and q.attempts >= 1:
+            return "question already asked twice"
+    return None
+
+
+def _words(text: str) -> set[str]:
+    import re
+
+    return set(re.findall(r"\w+", (text or "").lower()))
+
+
+def _already_said(task, say_en: str, last: int = 2) -> bool:
+    """True when this reply is (nearly) one of the agent's last replies: saying it again helps nobody."""
+    new = _words(say_en)
+    if len(new) < 4:
+        return False  # short acknowledgements ("Okay.") may repeat
+    said = [t for t in task.recent_turns if t.role == "agent"][-last:]
+    for t in said:
+        old = _words(t.text_en)
+        if old and len(new & old) / len(new | old) >= 0.8:
+            return True
+    return False
+
+
 _ROUTE_BY_KIND = {"ask_user": "ask", "wait": "wait", "handoff": "handoff", "complete": "finalize",
                   "remember": "remember", "respond": "respond", "switch_task": "switch_task"}
 
@@ -79,6 +134,8 @@ async def guard(deps: AgentDeps, s: GraphState) -> dict:
     task, d = s["task"], s["decision"]
     cfg = deps.config
     v = evaluate(task, d, cfg.limits, list(cfg.dev_hosts))
+    if v.outcome == "allow" and (why := _no_progress(task, d)):
+        v = dataclasses.replace(v, outcome="deny", reason=why)
     call = call_of(d.proposal)
     await deps.store.audit(task.task_id, "guard", {
         "kind": d.proposal.kind, "outcome": v.outcome, "reason": v.reason, "risk": v.risk,
@@ -86,8 +143,10 @@ async def guard(deps: AgentDeps, s: GraphState) -> dict:
     })
     if v.outcome == "deny":
         task.progress.denials += 1
-        task.last_error = f"Rejected by policy: {v.reason}. Choose a different step."
-        if task.progress.denials > cfg.max_repairs:
+        task.last_error = PROGRESS_HINTS.get(v.reason, f"Rejected by policy: {v.reason}. Choose a different step.")
+        # A planner that repeats itself after one clear hint will repeat again: stop paying for it.
+        limit = 1 if v.reason in PROGRESS_HINTS else cfg.max_repairs
+        if task.progress.denials > limit:
             _escalate(task, "policy kept rejecting proposals")
             return {"task": task, "verdict": v, "route": "assist"}
         return {"task": task, "verdict": v, "route": "load_context"}

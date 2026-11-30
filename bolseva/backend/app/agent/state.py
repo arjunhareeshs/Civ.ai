@@ -83,6 +83,8 @@ class Question(BaseModel):
     purpose: Literal["slot", "readback", "resume", "budget", "consent", "generic"] = "slot"
     pending_memory: dict[str, str] | None = None  # for purpose=consent: {key, value}
     ask_kind: Literal["yes_no", "choice", "number", "free"] | None = None  # readback: how to re-ask on "no"
+    # A number said in pieces ("98765 ... 43 ... 210"): the digits so far, kept in the vault.
+    partial_ref: str | None = None
 
 
 class LangState(BaseModel):
@@ -149,6 +151,7 @@ class Handoff(BaseModel):
 
 
 class Progress(BaseModel):
+    region_nudged: bool = False  # asked once to learn the state before research
     steps_in_stage: int = 0
     no_progress_count: int = 0
     last_fact_turn: int = 0

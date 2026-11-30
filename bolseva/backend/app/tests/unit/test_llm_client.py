@@ -140,3 +140,59 @@ async def test_circuit_breaker_skips_a_failing_model(tmp_path):
     await client.generate("plan 2", prefer="smart")  # smart skipped entirely: no timeout, no quota burned
     assert [m for m, _ in provider.calls] == [SMART, FAST, FAST]
     assert SMART in client.health() and guard.remaining_today(SMART) == 99
+
+
+async def test_falls_back_to_another_provider_when_gemini_is_overloaded(tmp_path):
+    """Gemini 503s twice (circuit opens) -> the same call is answered by the sarvam: fallback."""
+    from app.llm.providers import RoutedProvider
+    from app.llm.types import TransientError
+
+    gemini = MockProvider([TransientError("503"), TransientError("503"), TransientError("503"), TransientError("503")])
+    sarvam = MockProvider(["வணக்கம் from sarvam"])
+    limits = {m: Limits(60, 100) for m in ("fast", "smart", "sarvam:sarvam-105b")}
+    client = LLMClient(RoutedProvider(gemini, sarvam), UsageGuard(tmp_path / "u.json", limits),
+                       ResponseCache(tmp_path / "c.sqlite", 60, enabled=False),
+                       fast_model="fast", smart_model="smart", fallback_models=["sarvam:sarvam-105b"],
+                       max_retries=1, backoff_base_s=0.0)
+    r = await client.generate("hello")
+    assert r.text == "வணக்கம் from sarvam"
+    assert [m for m, _ in sarvam.calls] == ["sarvam-105b"]  # routed with the prefix removed
+    assert set(client.health()) == {"fast", "smart"}  # both Gemini models are cooling down
+
+
+async def test_unknown_model_is_benched_not_retried_every_call(tmp_path):
+    from app.llm.providers import RoutedProvider
+    from app.llm.types import InvalidRequestError
+
+    gemini = MockProvider([InvalidRequestError("no such model", status=404)])
+    sarvam = MockProvider(["one", "two"])
+    limits = {m: Limits(60, 100) for m in ("bad", "sarvam:sarvam-105b")}
+    client = LLMClient(RoutedProvider(gemini, sarvam), UsageGuard(tmp_path / "u.json", limits),
+                       ResponseCache(tmp_path / "c.sqlite", 60, enabled=False),
+                       fast_model="bad", smart_model="bad", fallback_models=["sarvam:sarvam-105b"])
+    assert (await client.generate("a")).text == "one"
+    assert (await client.generate("b")).text == "two"
+    assert len(gemini.calls) == 1 and "bad" in client.health()  # tried once, then skipped
+
+
+async def test_waits_for_a_per_minute_limit_instead_of_failing(tmp_path):
+    """Every model at its per-minute cap: wait for the first to free up (once), then answer."""
+    from app.llm.types import BudgetExceededError
+
+    class BusyOnce(UsageGuard):
+        refused = 0
+
+        async def acquire(self, model):
+            if self.refused < 2:  # both models refused on the first pass
+                self.refused += 1
+                raise BudgetExceededError(f"{model}: per-minute budget used", retry_after=0.05)
+            await super().acquire(model)
+
+    limits = {m: Limits(60, 100) for m in ("fast", "smart")}
+    client = LLMClient(MockProvider(["answer"]), BusyOnce(tmp_path / "u.json", limits),
+                       ResponseCache(tmp_path / "c.sqlite", 60, enabled=False), fast_model="fast", smart_model="smart")
+    assert (await client.generate("hi")).text == "answer"
+    stream_client = LLMClient(MockProvider(["streamed"]), BusyOnce(tmp_path / "u2.json", limits),
+                              ResponseCache(tmp_path / "c2.sqlite", 60, enabled=False),
+                              fast_model="fast", smart_model="smart")
+    assert "".join([c async for c in stream_client.stream("hi")]) == "streamed"

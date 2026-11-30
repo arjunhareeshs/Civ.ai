@@ -1,0 +1,22 @@
+# Hindi / Hinglish basics (code-mix is common even for Tamil users). Extend as needed.
+digits:
+  "0": [shunya, sifar]
+  "1": [ek]
+  "2": [dho, doh]          # not "do": it is an everyday English word ("please do it")
+  "3": [teen]
+  "4": [chaar, char]
+  "5": [paanch, panch]
+  "6": [chhe, che]
+  "7": [saat]
+  "8": [aath, aat]
+  "9": [nau]
+"yes": [haan, ha, han, ji, theek]
+yes_phrases: [kar do, kar dijiye, theek hai]
+"no": [nahi, nahin, mat]
+hedges: [shayad, pata nahi]
+dont_know: [pata nahi, nahi pata]
+commands:
+  repeat: [dobara bolo]
+  back: [peeche jao]
+  stop: [ruko]
+  human: [kisi insaan]
