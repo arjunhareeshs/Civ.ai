@@ -41,6 +41,10 @@ def find_reference(text: str) -> str | None:
     return None
 
 
+def success_shown(obs: BrowserObservation | None) -> bool:
+    return bool(obs and _success_rx().search(obs.text + " " + obs.heading))
+
+
 def completion_evidence(obs: BrowserObservation) -> str | None:
     """A reference id shown together with a success message, or None."""
     if _success_rx().search(obs.text + " " + obs.heading):

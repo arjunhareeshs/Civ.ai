@@ -59,7 +59,8 @@ def test_planner_is_generic_and_restricts_official_purposes():
     assert 1 <= len(qs) <= 3 and all("ration card new application" in q.query for q in qs)
     assert all("gov.in" in q.required_domains for q in qs)
     given = query_planner.plan(ResearchRequest(service="x", queries=["a b", "A  B", "c d"]))
-    assert [q.query for q in given] == ["a b", "c d"]  # deduped
+    assert [q.query for q in given][:2] == ["a b", "c d"] and len(given) == 3  # deduped, topped up to three
+    assert len({q.query for q in qs}) == 3  # three different angles, searched in parallel
     local = query_planner.plan(ResearchRequest(service="ration shop", purpose="local_service"))
     assert all(q.required_domains == [] for q in local)
 
@@ -100,10 +101,10 @@ async def test_search_service_caches_and_counts_credits(tmp_path):
     req = ResearchRequest(service="old age pension", region="Salem")
     b1 = await svc.research(req)
     assert b1.citations[0].url == "https://p.gov.in/" and b1.citations[0].official
-    assert b1.pages[0].text == "Official steps." and b1.credits_used == 3  # 2 searches + 1 extract
+    assert b1.pages[0].text == "Official steps." and b1.credits_used == 4  # 3 parallel searches + 1 extract
     b2 = await svc.research(req)
-    assert b2.credits_used == 0 and calls == {"search": 2, "extract": 1}
-    assert svc.remaining_credits() == 47
+    assert b2.credits_used == 0 and calls == {"search": 3, "extract": 1}  # second run: all from cache
+    assert svc.remaining_credits() == 46
 
 
 def test_citation_verifier():

@@ -21,7 +21,7 @@ from ..prompts import load as load_prompt
 from ..proposals import Decision, SlotUpdate, Understanding, _CALL
 from ..state import Budgets, Fact, GraphState, OutMessage, Question, Stage, Status, StuckState, TaskState, Turn
 from ..state_machine import can_transition
-from ..verification import completion_evidence
+from ..verification import completion_evidence, success_shown
 
 log = logging.getLogger("bolseva.agent")
 
@@ -611,6 +611,15 @@ async def resume_handoff(deps: AgentDeps, s: GraphState) -> dict:
     attached = h.kind == "upload" and bool(ev and ev.payload.get("attached_upload"))
     if obs is None or (h.page_hash and obs.page_hash == h.page_hash and not attached):
         return {"task": task, "outbox": [OutMessage(template="handoff_not_done")], "route": "compose"}
+    if obs.errors and not success_shown(obs):
+        # e.g. "Invalid OTP": the step is not done; say what the page says and keep the user in control.
+        task.observation = obs
+        h.page_hash = obs.page_hash
+        task.checkpoint = {"tool": "handoff", "target": h.kind, "outcome": "error", "url": obs.url,
+                           "errors": [e[:120] for e in obs.errors[:3]]}
+        deps.emit("checkpoint", task, **task.checkpoint)
+        return {"task": task, "outbox": [OutMessage(template="handoff_error", params={"error": obs.errors[0][:100]})],
+                "route": "compose"}
     await deps.browser.set_control(task.task_id, "agent")
     task.observation = obs
     task.pending_handoff = None

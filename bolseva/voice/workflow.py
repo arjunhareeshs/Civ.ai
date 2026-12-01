@@ -185,11 +185,11 @@ class WorkflowHooks:
         log.info("bolseva session %s for user %s", self.state.session_id, self.state.user_id)
         return replies
 
-    async def on_user_turn(self, text: str) -> Turn:
+    async def on_user_turn(self, text: str, stt_confidence: float | None = None) -> Turn:
         """Forward one final transcript; the backend decides, the voice layer speaks."""
         if self.state.session_id is None:
             await self.on_session_start()
-        turn = await self.client.say(self.state.session_id, text)
+        turn = await self.client.say(self.state.session_id, text, stt_confidence)
         self.state.turns += 1
         self.state.task_id = turn.task_id or self.state.task_id
         if turn.lang and not self.state.language_locked:

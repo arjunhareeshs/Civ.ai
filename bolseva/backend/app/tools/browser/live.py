@@ -80,9 +80,24 @@ class LiveView:
     def control(self) -> str:
         return self._tb.control if self._tb else "agent"
 
-    async def user_input(self, ev: dict) -> None:
+    async def focused(self) -> dict:
+        """Which field has focus: label and type only, never its value (it may be an OTP)."""
+        page = self._tb.page
+        return await page.evaluate("""() => {
+            const el = document.activeElement;
+            if (!el || el === document.body) return {editable: false, label: ""};
+            const editable = el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
+            const lab = (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute("aria-label")
+                || el.getAttribute("placeholder") || el.getAttribute("name") || el.id || el.tagName.toLowerCase();
+            return {editable, label: String(lab).trim().slice(0, 60), type: el.type || el.tagName.toLowerCase()};
+        }""")
+
+    async def user_input(self, ev: dict) -> dict:
         """ev: {type: click, x, y} (0..1 of the frame) | {type: key, key} | {type: text, text} |
-        {type: scroll, dy}. Raises PermissionError unless the user holds control."""
+        {type: scroll, dy}. Raises PermissionError unless the user holds control.
+
+        Returns an acknowledgement for the app: which field has focus after a click, how much text
+        went where, or a ValueError when there is no field to type into."""
         tb = self._tb
         if tb is None or tb.control != "user":
             raise PermissionError("take control first")
@@ -94,17 +109,24 @@ class LiveView:
             if not (0 <= x <= 1 and 0 <= y <= 1):
                 raise ValueError("click coordinates must be 0..1")
             await page.mouse.click(x * w, y * h)
-        elif t == "key":
+            return {"ack": "click", "focus": await self.focused()}
+        if t == "key":
             key = str(ev.get("key", ""))
             if key not in ALLOWED_KEYS:
                 raise ValueError("key not allowed")
             await page.keyboard.press(key)
-        elif t == "text":
-            await page.keyboard.insert_text(str(ev.get("text", ""))[:200])
-        elif t == "scroll":
+            return {"ack": "key", "key": key, "focus": await self.focused()}
+        if t == "text":
+            focus = await self.focused()
+            if not focus.get("editable"):
+                raise ValueError("No box is selected. Tap the box on the page first, then type.")
+            text = str(ev.get("text", ""))[:200]
+            await page.keyboard.insert_text(text)
+            return {"ack": "text", "chars": len(text), "focus": focus}
+        if t == "scroll":
             await page.mouse.wheel(0, max(-2000, min(2000, float(ev.get("dy", 0)))))
-        else:
-            raise ValueError(f"unknown input type {t}")
+            return {"ack": "scroll"}
+        raise ValueError(f"unknown input type {t}")
 
     async def stop(self) -> None:
         if self._cdp is not None:

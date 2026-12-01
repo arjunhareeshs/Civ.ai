@@ -274,6 +274,8 @@ class TaskState(BaseModel):
     submitted: bool = False  # a high-risk action (submit/pay) has been executed
     reference_id: str | None = None
     last_error: str | None = None
+    # Evidence of the last browser action: {tool, target, outcome: progressed|no_change|error, url, errors}
+    checkpoint: dict | None = None
     last_event_id: str | None = None  # makes ingest idempotent when an event is replayed after a crash
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

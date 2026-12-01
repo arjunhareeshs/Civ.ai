@@ -18,6 +18,7 @@ from ..prompts import load as load_prompt
 from ..proposals import AskUser, DecisionOut, Remember, SwitchTask, action_hash, call_of, proposal_hash
 from ..state import Approval, Fact, GraphState, OutMessage, Question, Stage, Status
 from ..state_machine import can_transition
+from ..verification import success_shown
 
 log = logging.getLogger("bolseva.agent")
 
@@ -81,6 +82,13 @@ REPEAT_HINT = ("You already told the user this. Do NOT say it again. Move the ta
 
 PROGRESS_HINTS = {
     "repeats an earlier reply": REPEAT_HINT,
+    "completion without evidence": (
+        "Do not complete yet: a submission happened but the page shows no success message or reference number. "
+        "Read the page (run_script find_validation_errors, read) and fix any error, or wait_for_state for the "
+        "confirmation, then complete with the reference_id shown on the page."),
+    "reference not on the page": (
+        "That reference_id is not on the page. Never invent one: read the page and use the exact reference shown, "
+        "or complete without reference_id if this was an information-only task."),
     "region unknown": (
         "Do not research yet: the user's state is not known, and most public services are run by each state "
         "with their own portals and rules. ask_user which state they live in. For a service run by the central "
@@ -97,6 +105,13 @@ def _no_progress(task, d) -> str | None:
     p = d.proposal
     if p.kind == "respond" and _already_said(task, d.say_en):
         return "repeats an earlier reply"
+    if p.kind == "complete":
+        obs = task.observation
+        ref = (p.reference_id or "").strip()
+        if ref and ref != task.reference_id and not (obs and ref.lower() in (obs.text or "").lower()):
+            return "reference not on the page"
+        if task.submitted and not (ref or task.reference_id or success_shown(obs)):
+            return "completion without evidence"
     if p.kind == "research" and not (p.region or task.region) and not task.progress.region_nudged:
         task.progress.region_nudged = True  # a nudge, once: a national service may still go ahead
         return "region unknown"

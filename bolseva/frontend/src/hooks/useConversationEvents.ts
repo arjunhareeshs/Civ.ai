@@ -4,7 +4,7 @@ import { BrowserLiveState } from '../types/browser';
 
 /** The backend's live event for one conversation (backend/app/agent/events.py AgentEvent). */
 export interface AgentEvent {
-  type: 'reply' | 'progress' | 'form_card' | 'approval' | 'handoff' | 'browser' | 'status' | 'research' | 'upload';
+  type: 'reply' | 'progress' | 'form_card' | 'approval' | 'handoff' | 'browser' | 'status' | 'research' | 'upload' | 'checkpoint';
   task_id: string | null;
   session_id: string | null;
   data: Record<string, any>;
@@ -105,8 +105,20 @@ export const useConversationEvents = ({ sessionId, onEvent, onAssistantStateChan
             );
           } else if (d.step === 'thinking') {
             state('thinking');
+          } else if (d.step === 'continuing') {
+            setProgressText('Still working on it…');
+            state('working');
           }
           break;
+        case 'checkpoint': {
+          const label = STEP_LABEL[d.tool] || (d.tool === 'handoff' ? 'Your step' : 'Step');
+          const verdict = d.outcome === 'error' ? `problem: ${(d.errors || [])[0] || 'the page shows an error'}`
+            : d.outcome === 'no_change' ? 'no change on the page' : 'done';
+          const line = `${label}${d.target ? ` (${d.target})` : ''}: ${verdict}`;
+          setProgressText(line);
+          setLiveBrowser((prev) => (prev ? { ...prev, currentAction: line } : prev));
+          break;
+        }
         case 'browser':
           if (tid && d.url) {
             setLiveBrowser((prev) => ({

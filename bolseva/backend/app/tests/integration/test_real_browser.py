@@ -132,3 +132,26 @@ async def test_live_view_frames_and_control_lock(tmp_path):
             await view.stop()
         finally:
             await manager.shutdown()
+
+
+async def test_takeover_reports_focus_and_refuses_blind_typing():
+    """The user taps a box in the live view: the app learns which box has focus, gets a receipt for
+    what was typed, and an error (not silence) when nothing is selected. Values are never echoed."""
+    manager = BrowserSessionManager(headless=True, dev_hosts=["127.0.0.1"])
+    try:
+        view = LiveView(manager, "focus-test")
+        await view.start()
+        tb = await manager.get("focus-test")
+        await tb.page.set_content('<label for="otp">Enter OTP</label>'
+                                  '<input id="otp" style="position:absolute;left:0;top:100px;width:400px;height:40px">')
+        tb.control = "user"
+        with pytest.raises(ValueError, match="Tap the box"):
+            await view.user_input({"type": "text", "text": "123456"})
+        w, h = manager.viewport
+        ack = await view.user_input({"type": "click", "x": 200 / w, "y": 120 / h})
+        assert ack["focus"]["editable"] and ack["focus"]["label"] == "Enter OTP"
+        ack = await view.user_input({"type": "text", "text": "123456"})
+        assert ack == {"ack": "text", "chars": 6, "focus": ack["focus"]} and "123456" not in str(ack)
+        assert await tb.page.input_value("#otp") == "123456"
+    finally:
+        await manager.shutdown()

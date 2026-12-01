@@ -79,6 +79,17 @@ def _core(task: TaskState, assist: str | None, budget_left: dict[str, int]) -> s
         if task.pending_handoff:
             L.append(f"handoff: {task.pending_handoff.kind} (user has control)")
 
+    L.append("## CHECKPOINT")
+    cp = task.checkpoint
+    L.append(f"last_action: {cp['tool']} {cp['target']!r} -> {cp['outcome']}" if cp else "last_action: (none)")
+    if cp and cp.get("errors"):
+        L.append("page_errors: " + " | ".join(cp["errors"]))
+    if task.procedure:
+        missing = [i.slot for i in task.procedure.required_info
+                   if not (task.facts.get(i.slot) and task.facts[i.slot].status == "confirmed")]
+        L.append(f"inputs_still_needed: {', '.join(missing) or '(none)'}")
+    L.append(f"completion_evidence: {task.reference_id or ('submitted, no reference yet' if task.submitted else '(none)')}")
+
     L.append("## LAST_RESULT")
     L.append(f"last_error: {task.last_error or '(none)'}")
     if assist:

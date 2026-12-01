@@ -225,6 +225,7 @@ class BolsevaVoiceAgent(Agent):
         self.greeting = greeting  # from the dispatch: what the web app showed but nobody has said yet
         self.feed: EventFeed | None = None
         self.turn_active = False
+        self.heard: list[tuple[str, float]] = []  # (final transcript, STT confidence) since the last turn
 
     def phrase(self, key: str) -> str:
         return PROMPTS[key][self.hooks.state.lang]
@@ -283,7 +284,7 @@ class BolsevaVoiceAgent(Agent):
         self.turn_active = True
         progress = self.feed.begin_turn() if (self.feed and b["narrate"]) else asyncio.Queue()
         # The backend call is never cancelled: on barge-in it still finishes (it may have side effects).
-        call = asyncio.ensure_future(self.hooks.on_user_turn(user_text))
+        call = asyncio.ensure_future(self.hooks.on_user_turn(user_text, self._confidence_for(user_text)))
         spoken_replies: list[str] = []
         try:
             said, last_said = 0, float("-inf")
@@ -294,7 +295,8 @@ class BolsevaVoiceAgent(Agent):
                 while not call.done():
                     if getter is None:
                         getter = asyncio.ensure_future(progress.get())
-                    wait_s = max(0.0, started + b["ack_after_s"] - time.perf_counter()) if said == 0 else None
+                    wait_s = (max(0.0, started + b["ack_after_s"] - time.perf_counter())
+                              if said == 0 and b.get("filler") else None)
                     done, _ = await asyncio.wait({call, getter}, timeout=wait_s,
                                                  return_when=asyncio.FIRST_COMPLETED)
                     if call in done:
@@ -330,6 +332,22 @@ class BolsevaVoiceAgent(Agent):
         for r in turn.replies:
             yield r.text
             yield FlushSentinel()  # each reply becomes its own utterance: audio starts on the first
+
+    async def stt_node(self, audio, model_settings: ModelSettings):
+        """Pass speech through unchanged, remembering how sure STT was of each final transcript."""
+        async for ev in Agent.default.stt_node(self, audio, model_settings):
+            if (isinstance(ev, lk_stt.SpeechEvent) and ev.type == lk_stt.SpeechEventType.FINAL_TRANSCRIPT
+                    and ev.alternatives):
+                alt = ev.alternatives[0]
+                self.heard.append((alt.text.strip(), alt.confidence))
+                self.heard = self.heard[-6:]
+            yield ev
+
+    def _confidence_for(self, user_text: str) -> float | None:
+        """Lowest STT confidence among the finals that make up this turn; None for typed text or no score."""
+        scores = [conf for text, conf in self.heard if text and text in user_text and 0 < (conf or 0) <= 1]
+        self.heard = []
+        return min(scores) if scores else None
 
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings) -> AsyncIterable[rtc.AudioFrame]:
         """Pick the voice from the text itself, so a Tamil reply is never read by the English voice."""

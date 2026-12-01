@@ -18,6 +18,9 @@ export const useBrowserLiveMode = ({ taskId, canvasRef, initialControl = 'agent'
   const [isLiveConnected, setIsLiveConnected] = useState(false);
   const [hasFrame, setHasFrame] = useState(false);
   const [fps, setFps] = useState(0);
+  // What the page says back while the user holds control: focused field, typing receipts, errors.
+  const [focus, setFocus] = useState<{ editable: boolean; label: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const frames = useRef(0);
 
@@ -42,7 +45,19 @@ export const useBrowserLiveMode = ({ taskId, canvasRef, initialControl = 'agent'
         setIsLiveConnected(true);
       };
       ws.onmessage = async (event) => {
-        if (!(event.data instanceof Blob)) return; // JSON notices (e.g. "take control first")
+        if (typeof event.data === 'string') {
+          try {
+            const m = JSON.parse(event.data);
+            if (m.focus) setFocus(m.focus);
+            if (m.error) setNotice({ kind: 'error', text: m.error });
+            else if (m.ack === 'text') setNotice({ kind: 'ok', text: `Typed ${m.chars} characters into "${m.focus?.label || 'the box'}"` });
+            else if (m.ack === 'key') setNotice({ kind: 'ok', text: `Pressed ${m.key}` });
+            else if (m.ack === 'click') setNotice(null);
+          } catch {
+            /* not JSON */
+          }
+          return;
+        }
         if (drawing) return; // drop a frame rather than fall behind
         const canvas = canvasRef.current;
         const ctx = canvas?.getContext('2d');
@@ -117,5 +132,8 @@ export const useBrowserLiveMode = ({ taskId, canvasRef, initialControl = 'agent'
   const sendText = useCallback((text: string) => send({ type: 'text', text }), [send]);
   const sendScroll = useCallback((dy: number) => send({ type: 'scroll', dy }), [send]);
 
-  return { control, isLiveConnected, hasFrame, fps, takeControl, giveControlToAgent, sendClick, sendKey, sendText, sendScroll };
+  return {
+    control, isLiveConnected, hasFrame, fps, focus, notice,
+    takeControl, giveControlToAgent, sendClick, sendKey, sendText, sendScroll,
+  };
 };

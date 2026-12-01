@@ -14,20 +14,42 @@ def official_domains() -> list[str]:
     return list(pol.official_suffixes) + list(pol.trusted)
 
 
-def plan(req: ResearchRequest) -> list[SearchInput]:
+def _facets(req: ResearchRequest) -> list[str]:
+    """Three different angles on the same need, so parallel searches do not return the same pages."""
     where = f" {req.region}" if req.region else ""
-    if req.queries:
-        texts = [q.strip() for q in req.queries if q.strip()]
-    elif req.purpose == "status_check":
-        texts = [f"{req.service} status check online{where} official"]
-    elif req.purpose == "local_service":
-        texts = [f"{req.service}{where} office address timings official", f"{req.service}{where} helpline number"]
-    else:
-        texts = [
-            f"{req.service}{where} official process apply online",
-            f"{req.service}{where} eligibility documents required",
-        ]
-    # De-duplicate, cap, and attach filters by purpose.
+    s = req.service
+    if req.purpose == "status_check":
+        return [f"{s} application status check online{where} official", f"{s} track application{where}",
+                f"{s} reference number status portal{where}"]
+    if req.purpose == "local_service":
+        return [f"{s}{where} office address timings official", f"{s}{where} helpline number",
+                f"{s}{where} nearest centre list"]
+    return [f"{s}{where} official process how to apply online",
+            f"{s}{where} eligibility and documents required",
+            f"{s}{where} official portal application form link"]
+
+
+def _words(t: str) -> set[str]:
+    return set(t.lower().split())
+
+
+def _distinct(t: str, kept: list[str]) -> bool:
+    w = _words(t)
+    return all(len(w & _words(k)) / max(1, len(w | _words(k))) < 0.8 for k in kept)
+
+
+def plan(req: ResearchRequest) -> list[SearchInput]:
+    """Rewrite-and-validate: the planner's own queries first, then generic facets, until there are three
+    distinct, sensibly sized queries. Each runs in parallel with the official-domain filter."""
+    given = [q.strip() for q in req.queries if q.strip()]
+    texts: list[str] = []
+    for t in given + _facets(req):
+        if 2 <= len(t.split()) and len(t) <= 400 and _distinct(t, texts):
+            texts.append(t)
+        if len(texts) >= MAX_QUERIES:
+            break
+    if not texts and given:  # very short planner queries are still better than nothing
+        texts = given[:MAX_QUERIES]
     seen, out = set(), []
     for t in texts:
         key = " ".join(t.lower().split())

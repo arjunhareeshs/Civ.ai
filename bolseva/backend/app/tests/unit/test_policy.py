@@ -181,3 +181,21 @@ def test_login_step_says_which_box_and_button():
     assert m.template == "handoff_steps" and m.params == {"field": "Enter Number", "button": "Login With OTP"}
     assert "'Enter Number'" in render(m.template, "ta", **m.params)
     assert _on_screen_steps(BrowserObservation(url="x")) is None
+
+
+def test_completion_needs_evidence():
+    """'Done' after a submission needs a success message or a reference shown on the page."""
+    from app.agent.nodes.reasoning import _no_progress
+    from app.agent.proposals import Complete, Decision
+    from app.agent.state import BrowserObservation, TaskState
+
+    t = TaskState(user_id="u1")
+    done = Decision(proposal=Complete(summary_en="done"), say_en="Done.")
+    assert _no_progress(t, done) is None  # information-only task: fine
+    t.submitted = True
+    t.observation = BrowserObservation(url="https://x.gov.in/form", text="Please fill all fields")
+    assert _no_progress(t, done) == "completion without evidence"
+    made_up = Decision(proposal=Complete(summary_en="done", reference_id="ABC123"), say_en="Done.")
+    assert _no_progress(t, made_up) == "reference not on the page"
+    t.observation = BrowserObservation(url="https://x.gov.in/ok", text="Application submitted successfully. Reference No: ABC123")
+    assert _no_progress(t, made_up) is None

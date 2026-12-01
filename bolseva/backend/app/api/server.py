@@ -347,7 +347,7 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
             while True:
                 ev = await ws.receive_json()
                 try:
-                    await view.user_input(ev)
+                    await ws.send_json(await view.user_input(ev) or {"ack": ev.get("type")})
                 except (PermissionError, ValueError, KeyError) as e:
                     await ws.send_json({"error": str(e), "control": view.control})
         except WebSocketDisconnect:

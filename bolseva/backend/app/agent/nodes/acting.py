@@ -82,10 +82,22 @@ async def execute(deps: AgentDeps, s: GraphState) -> dict:
                   flags=task.observation.flags)
         deps.emit("form_card", task, fields=[f.model_dump() for f in task.observation.fields])
     task.artifact_ids += result.artifact_ids
+    after = task.observation
+    errors = (after.errors[:3] if after else []) or ([result.error] if result.error else [])
+    if not result.ok or (after and after.errors):
+        outcome = "error"
+    elif before is None or (after and after.page_hash != before.page_hash):
+        outcome = "progressed"
+    else:
+        outcome = "no_change"
+    target = getattr(getattr(call, "target", None), "value", None) or getattr(call, "url", None) or ""
+    task.checkpoint = {"tool": call.tool, "target": str(target)[:80], "outcome": outcome,
+                       "url": after.url if after else "", "errors": [str(e)[:120] for e in errors]}
     await deps.store.audit(task.task_id, "action", {
         "kind": p.kind, "tool": call.tool, "ok": result.ok, "error_kind": result.error_kind,
-        "replayed": result.replayed, "risk": v.risk,
+        "replayed": result.replayed, "risk": v.risk, "outcome": outcome,
     })
+    deps.emit("checkpoint", task, **task.checkpoint)
     return {"task": task, "result": result, "before": before, "route": "verify"}
 
 
@@ -253,19 +265,23 @@ async def assist(deps: AgentDeps, s: GraphState) -> dict:
     user_stuck = "user" in reason or "question" in reason
     if level <= 1:
         instr = ("The user is stuck. Ask the current question again in simpler words and say where to find it."
-                 if user_stuck else "Your recent steps made no progress. Read the page and try a different approach.")
+                 if user_stuck else
+                 "Your recent steps made no progress. Re-observe the page first: use read, or run_script with "
+                 "find_validation_errors, list_form_controls or detect_modal_overlay; scroll if content is missing; "
+                 "then act on the same element with a different locator (role, label or text).")
         return {"task": task, "assist": instr, "route": "load_context"}
     if level == 2:
-        instr = ("Ask a yes/no question or offer 2-3 short choices instead." if user_stuck
-                 else "Try a completely different approach, or ask the user one simple question.")
+        instr = ("Ask a yes/no question or offer 2-3 short choices instead." if user_stuck else
+                 "Take the alternate official path: navigate to PROCEDURE official_url again, or to another official "
+                 "page from SOURCES, or research with refresh=true for the official online portal.")
         return {"task": task, "assist": instr, "route": "load_context"}
-    helpline = (task.procedure.helpline if task.procedure else None) or cfg.helpline
+    if level == 3 and not user_stuck:
+        return {"task": task, "route": "load_context", "assist":
+                "Ask the user ONE precise question that unblocks the page (what they see on the screen, or which "
+                "option applies to them). Do not suggest a helpline or a family member."}
     task.status = Status.WAITING_USER
     if level == 3:
         out = [OutMessage(template="stuck_alternatives")]
-    elif level == 4:
-        out = [OutMessage(template="stuck_person", params={"helpline": helpline}) if helpline
-               else OutMessage(template="stuck_person_no_helpline")]
     else:
         if not user_stuck:
             task.status = Status.NEEDS_HUMAN
@@ -372,10 +388,8 @@ async def budget_stop(deps: AgentDeps, s: GraphState) -> dict:
     task.status = Status.WAITING_USER
     if task.progress.budget_extensions >= 2:
         task.status = Status.NEEDS_HUMAN
-        helpline = (task.procedure.helpline if task.procedure else None) or deps.config.helpline
-        msg = (OutMessage(template="stuck_person", params={"helpline": helpline}) if helpline
-               else OutMessage(template="stuck_person_no_helpline"))
-        return {"task": task, "outbox": [msg]}
+        await deps.store.schedule_job(task.task_id, deps.clock() + deps.config.reminder_delay_s, "reminder")
+        return {"task": task, "outbox": [OutMessage(template="parked")]}
     task.current_question = Question(kind="yes_no", purpose="budget", text_en="Shall I continue?")
     return {"task": task, "outbox": [OutMessage(kind="question", template="budget_exceeded", choices=["Yes", "No"])]}
 
@@ -384,4 +398,5 @@ async def yield_turn(deps: AgentDeps, s: GraphState) -> dict:
     task = s["task"]
     await deps.store.schedule_job(task.task_id, deps.clock(), "continue")
     task.status = Status.RUNNING
-    return {"task": task, "outbox": [] if s.get("outbox") else [OutMessage(template="working")]}
+    deps.emit("progress", task, step="continuing")  # the app shows it; nothing is spoken
+    return {"task": task, "outbox": []}

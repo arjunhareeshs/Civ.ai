@@ -9,6 +9,8 @@ interface BrowserScreenshotProps {
   control: 'agent' | 'user';
   hasFrame: boolean;
   fps?: number;
+  focus?: { editable: boolean; label: string } | null;
+  notice?: { kind: 'ok' | 'error'; text: string } | null;
   onClick?: (e: React.MouseEvent<HTMLCanvasElement>) => void;
   onWheel?: (dy: number) => void;
   onSendText?: (text: string) => void;
@@ -32,6 +34,8 @@ export const BrowserScreenshot: React.FC<BrowserScreenshotProps> = ({
   control,
   hasFrame,
   fps,
+  focus,
+  notice,
   onClick,
   onWheel,
   onSendText,
@@ -82,6 +86,16 @@ export const BrowserScreenshot: React.FC<BrowserScreenshotProps> = ({
         )}
       </div>
 
+      {control === 'user' && (
+        <div className="bg-[#221F1C] px-3 pt-2 text-xs" aria-live="polite">
+          <span className={focus?.editable ? 'text-calm-green' : 'text-soft-amber'}>
+            {focus?.editable ? `Typing into: ${focus.label || 'selected box'}` : 'Tap the box on the page first, then type below.'}
+          </span>
+          {notice && (
+            <span className={`ml-3 ${notice.kind === 'error' ? 'text-red-300' : 'text-white/70'}`}>{notice.text}</span>
+          )}
+        </div>
+      )}
       {control === 'user' && (
         <div className="bg-[#221F1C] p-3 border-t border-white/10 flex flex-wrap items-center gap-2">
           <form

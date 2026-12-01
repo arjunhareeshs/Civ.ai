@@ -248,6 +248,7 @@ async def test_llm_node_streams_each_reply_as_its_own_utterance(backend):
 
 async def test_llm_node_speaks_a_filler_while_the_backend_works(backend, monkeypatch):
     backend.delay = 0.5
+    monkeypatch.setitem(voice_agent.CONFIG["brain"], "filler", True)
     monkeypatch.setitem(voice_agent.CONFIG["brain"], "ack_after_s", 0.1)
     out = await _run_node(_agent(backend.url), "I need old age pension")
     assert out[0] == voice_agent.PROMPTS["ack"]["en-IN"] and isinstance(out[1], FlushSentinel)
@@ -264,6 +265,7 @@ async def test_llm_node_degrades_gracefully(backend):
 async def test_llm_node_narrates_browser_progress_while_the_backend_works(backend, monkeypatch):
     """Speech and browser work in parallel: progress from the event feed is spoken mid-turn."""
     backend.delay = 0.8
+    monkeypatch.setitem(voice_agent.CONFIG["brain"], "narrate", True)
     monkeypatch.setitem(voice_agent.CONFIG["brain"], "narrate_min_gap_s", 0.2)
     a = _agent(backend.url)
     a.feed = EventFeed(a.hooks.client, "s1", phrase=a.phrase, on_reply=lambda t: None)
@@ -277,6 +279,24 @@ async def test_llm_node_narrates_browser_progress_while_the_backend_works(backen
                    "Sure, let me check.", "What is your name?"]
     assert not a.turn_active and a.feed.progress is None
     await a.hooks.client.close()
+
+
+async def test_by_default_nothing_is_said_before_the_answer(backend):
+    """No 'One moment, let me check' filler and no narration unless switched on: only the real replies."""
+    backend.delay = 0.8
+    out = [x for x in await _run_node(_agent(backend.url), "I need old age pension") if isinstance(x, str)]
+    assert out == ["Sure, let me check.", "What is your name?"]
+
+
+def test_stt_confidence_is_passed_only_for_spoken_text():
+    a = _agent("http://x")
+    a.heard = [("I need old age", 0.92), ("pension", 0.55)]
+    assert a._confidence_for("I need old age pension") == 0.55  # the weakest part of the turn
+    assert a.heard == []
+    a.heard = [("something else", 0.9)]
+    assert a._confidence_for("typed in the app") is None  # typed text has no STT score
+    a.heard = [("hello", 0.0)]
+    assert a._confidence_for("hello") is None  # engines that report no score
 
 
 async def test_event_feed_speaks_replies_from_outside_a_turn_once():

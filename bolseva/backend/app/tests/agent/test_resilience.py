@@ -153,7 +153,8 @@ async def test_step_cap_yields_and_worker_continues(tmp_path):
     for t in FLOW:
         await env.sessions.say(sid, t)
     r = await env.sessions.say(sid, "High bill")
-    assert r.replies[-1].template == "working"
+    assert "working" not in [x.template for x in r.replies]  # no spoken filler: it continues in the background
+    assert any(e.type == "progress" and e.data.get("step") == "continuing" for e in env.deps.bus.history)
     templates = []
     for _ in range(6):
         for res in await env.worker.run_once():
@@ -173,7 +174,7 @@ async def test_stuck_ladder(tmp_path):
     r = await env.sessions.say(sid, "theriyala")
     assert r.replies[0].template == "stuck_alternatives" and r.task.stuck.level == 3
     r = await env.sessions.say(sid, "theriyala")
-    assert r.replies[0].template == "stuck_person" and "1800-000-1111" in r.text[0]  # official helpline from research
+    assert r.replies[0].template == "parked"  # saved for later; no helpline / family push
     await env.close()
 
 
@@ -262,3 +263,17 @@ async def test_country_prefix_and_too_many_digits(tmp_path):
     assert r.replies[-1].template == "number_too_long" and "14 digits" in r.text[-1]
     await env.close()
     await env2.close()
+
+
+async def test_every_browser_action_leaves_a_checkpoint(tmp_path):
+    env = await make_env(tmp_path)
+    sid = await start(env)
+    r = None
+    for t in FLOW + ["High bill"]:
+        r = await env.sessions.say(sid, t)
+    for _ in range(6):  # let the browser work run to the approval step
+        await env.worker.run_once()
+    cp = (await env.store.get_task(r.task.task_id)).checkpoint
+    assert cp and cp["outcome"] in ("progressed", "no_change", "error") and cp["tool"]
+    assert any(e.type == "checkpoint" for e in env.deps.bus.history)
+    await env.close()
