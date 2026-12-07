@@ -58,5 +58,5 @@ backend_down:
   en-IN: "I can't reach the service right now. Please try again in a little while."
 
 goodbye:
-  ta-IN: "நன்றி. உங்க வேலை சேமிச்சிருக்கு. மறுபடியும் பேசலாம்."
-  en-IN: "Thank you. Your progress is saved. Talk to you soon."
+  ta-IN: "நன்றி. தேவைப்படும்போது மறுபடியும் பேசலாம்."
+  en-IN: "Thank you. Feel free to talk again whenever you need help."

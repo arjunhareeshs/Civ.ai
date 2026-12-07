@@ -49,10 +49,15 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
   const [needsAudioTap, setNeedsAudioTap] = useState(false);
 
   const roomRef = useRef<Room | null>(null);
+  const startingRef = useRef(false);
+  const voiceSessionIdRef = useRef<string | null>(null);
+  const mutedRef = useRef(false);
   const audioEls = useRef<HTMLMediaElement[]>([]);
   const levelTimer = useRef<number | null>(null);
   const cb = useRef({ onSessionId, onUserFinal, onError });
-  cb.current = { onSessionId, onUserFinal, onError };
+  useEffect(() => {
+    cb.current = { onSessionId, onUserFinal, onError };
+  });
 
   const cleanup = useCallback(() => {
     if (levelTimer.current) window.clearInterval(levelTimer.current);
@@ -60,6 +65,7 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
     audioEls.current.forEach((el) => el.remove());
     audioEls.current = [];
     roomRef.current = null;
+    startingRef.current = false;
     setState('off');
     setCaption(null);
     setUserLevel(0);
@@ -68,17 +74,24 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
 
   const stop = useCallback(async () => {
     const room = roomRef.current;
+    const sid = voiceSessionIdRef.current ?? sessionId;
+    voiceSessionIdRef.current = null;
     if (!room) return;
-    await room.disconnect();
-    cleanup();
-    if (sessionId) api.endVoice(sessionId).catch(() => undefined);
+    try {
+      await room.disconnect();
+    } finally {
+      cleanup();
+      if (sid) api.endVoice(sid).catch(() => undefined);
+    }
   }, [cleanup, sessionId]);
 
   const start = useCallback(async () => {
-    if (roomRef.current) return;
+    if (roomRef.current || startingRef.current) return;
+    startingRef.current = true;
     setState('connecting');
     try {
       const ticket = await api.startVoice(userId, language, sessionId);
+      voiceSessionIdRef.current = ticket.session_id;
       if (ticket.session_id !== sessionId) cb.current.onSessionId?.(ticket.session_id);
 
       const room = new Room({
@@ -98,6 +111,7 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
         .on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
           if (track.kind !== Track.Kind.Audio) return;
           const el = track.attach();
+          el.muted = mutedRef.current;
           el.style.display = 'none';
           document.body.appendChild(el);
           audioEls.current.push(el);
@@ -122,15 +136,19 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
 
       // Live captions for both sides. Each segment streams in; the final one closes it.
       room.registerTextStreamHandler('lk.transcription', async (reader, participant) => {
-        const who: Caption['who'] = participant.identity === room.localParticipant.identity ? 'user' : 'agent';
+        const who: Caption['who'] = participant?.identity === room.localParticipant.identity ? 'user' : 'agent';
         let text = '';
-        for await (const chunk of reader) {
-          text += chunk;
-          setCaption({ who, text, final: false });
+        try {
+          for await (const chunk of reader) {
+            text += chunk;
+            setCaption({ who, text, final: false });
+          }
+          const final = reader.info.attributes?.['lk.transcription_final'] !== 'false';
+          setCaption({ who, text, final });
+          if (who === 'user' && final && text.trim()) cb.current.onUserFinal?.(text.trim());
+        } catch {
+          /* stream interrupted on disconnect */
         }
-        const final = reader.info.attributes?.['lk.transcription_final'] !== 'false';
-        setCaption({ who, text, final });
-        if (who === 'user' && final && text.trim()) cb.current.onUserFinal?.(text.trim());
       });
 
       await room.connect(ticket.url, ticket.token, { autoSubscribe: true });
@@ -152,12 +170,14 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
       roomRef.current?.disconnect();
       cleanup();
       cb.current.onError?.(e instanceof Error ? e.message : 'Could not start the voice call');
+    } finally {
+      startingRef.current = false;
     }
   }, [cleanup, language, sessionId, userId]);
 
   const toggleMic = useCallback(async () => {
     const room = roomRef.current;
-    if (!room) return;
+    if (!room || room.state !== ConnectionState.Connected) return;
     const next = !micOn;
     await room.localParticipant.setMicrophoneEnabled(next);
     setMicOn(next);
@@ -165,6 +185,7 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
 
   const toggleMute = useCallback(() => {
     const next = !muted;
+    mutedRef.current = next;
     audioEls.current.forEach((el) => {
       el.muted = next;
     });
@@ -180,14 +201,20 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
   /** Typed text into the voice turn pipeline: the agent handles it like speech and answers aloud. */
   const sendText = useCallback(async (text: string) => {
     const room = roomRef.current;
-    if (!room) return false;
+    if (!room || room.state !== ConnectionState.Connected) return false;
     await room.localParticipant.sendText(text, { topic: 'lk.chat' });
     return true;
   }, []);
 
-  useEffect(() => () => {
-    roomRef.current?.disconnect();
-  }, []);
+  const clearCaption = useCallback(() => setCaption(null), []);
+
+  useEffect(
+    () => () => {
+      roomRef.current?.disconnect();
+      cleanup();
+    },
+    [cleanup],
+  );
 
   return {
     state,
@@ -204,5 +231,6 @@ export const useLiveKitVoice = ({ userId, language, sessionId, onSessionId, onUs
     toggleMute,
     unlockAudio,
     sendText,
+    clearCaption,
   };
 };

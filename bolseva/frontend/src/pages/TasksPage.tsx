@@ -54,12 +54,12 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-sandal-bg flex flex-col p-4 sm:p-6 max-w-2xl mx-auto select-none">
+    <div className="app-shell max-w-4xl select-none">
       {/* Header */}
-      <header className="flex items-center gap-3 py-3 border-b border-sand-border mb-6">
+      <header className="flex items-center gap-3 border-b border-sand-border pb-5 mb-7">
         <button
           onClick={onBackToChat}
-          className="p-2 -ml-2 text-warm-gray hover:text-charcoal hover:bg-cream-card rounded-xl transition-colors"
+          className="app-icon-control -ml-1"
           title="Back to conversation"
           aria-label="Back to conversation"
         >
@@ -67,7 +67,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         </button>
 
         <div>
-          <h1 className="text-2xl font-bold text-charcoal leading-tight">
+          <h1 className="text-2xl font-semibold text-charcoal leading-tight">
             {isTa ? 'என் பணிகள்' : 'My Tasks'}
           </h1>
           <p className="text-xs text-warm-gray mt-0.5">
@@ -77,7 +77,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       </header>
 
       {/* Task List */}
-      <main className="flex-1 space-y-4">
+      <main className="flex-1 space-y-3">
         {tasks.length === 0 ? (
           <div className="text-center py-16 bg-cream-card rounded-card border border-sand-border p-6 shadow-subtle">
             <Clock className="w-12 h-12 text-warm-gray/40 mx-auto mb-3" />
@@ -91,7 +91,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             </p>
             <button
               onClick={onBackToChat}
-              className="mt-6 px-5 py-2.5 rounded-xl bg-primary-red text-white font-semibold text-base shadow-sm hover:bg-primary-red-hover transition-colors"
+              className="mt-6 min-h-10 px-5 rounded-lg bg-primary-red text-white font-medium text-base shadow-sm hover:bg-primary-red-hover transition-colors"
             >
               {isTa ? 'உதவி கேட்கவும்' : 'Ask for help'}
             </button>
@@ -103,7 +103,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
               <div
                 key={task.taskId}
                 onClick={() => onResumeTask(task.taskId)}
-                className="bg-cream-card border border-sand-border rounded-card p-4 sm:p-5 shadow-subtle hover:border-primary-red/40 hover:shadow-elevated transition-all cursor-pointer group"
+                className="bg-cream-card border border-sand-border rounded-card p-5 shadow-subtle hover:border-primary-red/45 hover:shadow-elevated transition-[border-color,box-shadow] cursor-pointer group"
               >
                 <div className="flex items-start justify-between gap-3 mb-2">
                   <span
@@ -116,7 +116,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                   <span className="text-xs text-warm-gray">{task.lastUpdated}</span>
                 </div>
 
-                <h3 className="text-lg font-bold text-charcoal group-hover:text-primary-red transition-colors leading-snug">
+                <h3 className="text-lg font-semibold text-charcoal group-hover:text-primary-red transition-colors leading-snug">
                   {task.title}
                 </h3>
                 <p className="text-warm-gray text-sm mt-1 leading-relaxed line-clamp-2">{task.goal}</p>
@@ -128,7 +128,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                   </div>
                 )}
 
-                <div className="mt-4 pt-3 border-t border-sand-border/50 flex items-center justify-between text-xs font-semibold text-primary-red">
+                <div className="mt-5 pt-3 border-t border-sand-border/50 flex items-center justify-between text-xs font-medium text-primary-red">
                   <span>{isTa ? 'தொடர தொடவும்' : 'Tap to continue task'}</span>
                   <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
                 </div>

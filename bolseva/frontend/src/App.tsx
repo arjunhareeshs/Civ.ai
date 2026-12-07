@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { VoiceAssistantPage } from './pages/VoiceAssistantPage';
 import { TasksPage } from './pages/TasksPage';
+import { TraceLogsPage } from './pages/TraceLogsPage';
 import { api, getUserId, TaskLine } from './services/api';
 import { SupportedLanguage, TaskSummaryItem } from './types/conversation';
 
@@ -28,11 +29,12 @@ const toSummary = (t: TaskLine): TaskSummaryItem => {
   };
 };
 
-export const App: React.FC = () => {
-  const userId = useMemo(getUserId, []);
+const MainApp: React.FC = () => {
+  const userId = useMemo(() => getUserId(), []);
   const [page, setPage] = useState<'assistant' | 'tasks'>('assistant');
   const [language, setLanguage] = useState<SupportedLanguage>('en');
   const [tasks, setTasks] = useState<TaskSummaryItem[]>([]);
+  const [conversation, setConversation] = useState(0); // bumped by "New conversation": remounts the page
 
   const openTasks = useCallback(async () => {
     setPage('tasks');
@@ -48,6 +50,9 @@ export const App: React.FC = () => {
       {/* Kept mounted: leaving for the task list must not drop the call or the conversation. */}
       <div className={page === 'assistant' ? '' : 'hidden'}>
         <VoiceAssistantPage
+          key={conversation}
+          fresh={conversation > 0}
+          onNewConversation={() => setConversation((n) => n + 1)}
           userId={userId}
           language={language}
           onLanguageToggle={() => setLanguage((l) => (l === 'en' ? 'ta' : 'en'))}
@@ -59,6 +64,13 @@ export const App: React.FC = () => {
       )}
     </div>
   );
+};
+
+export const App: React.FC = () => {
+  if (typeof window !== 'undefined' && (window.location.pathname === '/logs' || window.location.hash === '#/logs')) {
+    return <TraceLogsPage />;
+  }
+  return <MainApp />;
 };
 
 export default App;

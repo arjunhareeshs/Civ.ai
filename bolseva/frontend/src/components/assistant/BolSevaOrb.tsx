@@ -21,7 +21,7 @@ export const BolSevaOrb: React.FC<BolSevaOrbProps> = ({
     sm: { container: 'w-8 h-8', ball: 'w-6 h-6', halo: 'w-8 h-8' },
     md: { container: 'w-12 h-12', ball: 'w-9 h-9', halo: 'w-12 h-12' },
     lg: { container: 'w-24 h-24', ball: 'w-16 h-16', halo: 'w-24 h-24' },
-    hero: { container: 'w-48 h-48', ball: 'w-32 h-32', halo: 'w-48 h-48' },
+    hero: { container: 'w-36 h-36 sm:w-48 sm:h-48', ball: 'w-24 h-24 sm:w-32 sm:h-32', halo: 'w-36 h-36 sm:w-48 sm:h-48' },
   };
 
   const { container, ball, halo } = sizeMap[size];
@@ -41,76 +41,47 @@ export const BolSevaOrb: React.FC<BolSevaOrbProps> = ({
       aria-label={`BolSeva Assistant: ${state}`}
       className={`relative flex items-center justify-center select-none cursor-default ${container} ${className}`}
     >
-      {/* Outer Halo Rings */}
+      {/* A quiet status field; it expands only when there is a live voice state. */}
       <div
-        className={`absolute rounded-full transition-all duration-300 pointer-events-none ${halo} ${
+        className={`absolute rounded-full border transition-[transform,background-color,border-color] duration-300 pointer-events-none ${halo} ${
           state === 'idle'
-            ? 'bg-primary-red/10 animate-breathe'
+            ? 'bg-primary-red/10 border-primary-red/20'
             : state === 'listening'
-            ? 'bg-primary-red/20 ring-4 ring-primary-red/30'
+            ? 'bg-primary-red/15 border-primary-red/50'
             : state === 'thinking'
-            ? 'bg-subtle-sandal/60 ring-2 ring-primary-red/25 animate-spin-slow'
+            ? 'bg-subtle-sandal/60 border-primary-red/30'
             : state === 'speaking'
-            ? 'bg-primary-red/25 ring-2 ring-primary-red/40 animate-pulse'
+            ? 'bg-primary-red/20 border-primary-red/50'
             : state === 'working'
-            ? 'bg-primary-red/15 ring-2 ring-primary-red/20'
+            ? 'bg-primary-red/15 border-primary-red/30'
             : state === 'waiting_approval'
-            ? 'bg-soft-amber/20 ring-4 ring-soft-amber/40'
+            ? 'bg-soft-amber/20 border-soft-amber/50'
             : state === 'completed'
-            ? 'bg-calm-green/25 ring-4 ring-calm-green/40'
-            : 'bg-primary-red/20 ring-2 ring-primary-red/50 animate-pulse'
+            ? 'bg-calm-green/20 border-calm-green/50'
+            : 'bg-primary-red/20 border-primary-red/50'
         }`}
         style={{
           transform: `scale(${haloScale})`,
         }}
       />
 
-      {/* Orbiting particle for thinking state */}
-      {state === 'thinking' && (
-        <div className="absolute inset-0 animate-spin" style={{ animationDuration: '3s' }}>
-          <div className="w-2.5 h-2.5 bg-cream-card rounded-full shadow-md ml-auto mr-1 mt-1 border border-primary-red/20" />
-        </div>
-      )}
-
-      {/* Waveform radiating ring for listening/speaking */}
-      {(state === 'listening' || state === 'speaking') && (
-        <div
-          className="absolute inset-0 rounded-full border border-primary-red/30 animate-ping opacity-60 pointer-events-none"
-          style={{ animationDuration: state === 'listening' ? '2s' : '1.2s' }}
-        />
-      )}
-
-      {/* Core Sphere */}
+      {/* Core mark */}
       <div
-        className={`relative rounded-full shadow-orb transition-all duration-500 overflow-hidden flex items-center justify-center ${ball} ${
+        className={`relative rounded-full shadow-orb transition-[transform,background-color,border-color] duration-300 overflow-hidden flex items-center justify-center border ${ball} ${
           state === 'idle'
-            ? 'animate-float'
+            ? 'bg-primary-red border-primary-red'
             : state === 'speaking'
-            ? 'scale-105'
+            ? 'bg-primary-red border-primary-red scale-105'
             : state === 'waiting_approval'
-            ? 'scale-95 ring-2 ring-soft-amber'
+            ? 'bg-soft-amber border-soft-amber scale-95'
             : state === 'completed'
-            ? 'ring-2 ring-calm-green scale-100'
-            : ''
+            ? 'bg-calm-green border-calm-green scale-100'
+            : 'bg-primary-red border-primary-red'
         }`}
-        style={{
-          background:
-            state === 'waiting_approval'
-              ? 'radial-gradient(circle at 35% 30%, #F5DCA8 0%, #D88E3E 55%, #A2621C 100%)'
-              : state === 'completed'
-              ? 'radial-gradient(circle at 35% 30%, #BFE7D5 0%, #4F8B70 60%, #2E5A47 100%)'
-              : 'radial-gradient(circle at 35% 30%, #FBF1EA 0%, #DE7171 42%, #C85C5C 70%, #9E3E3E 100%)',
-        }}
       >
-        {/* Subtle Cream Specular Highlight */}
-        <div className="absolute top-[12%] left-[18%] w-[38%] h-[32%] rounded-full bg-gradient-to-br from-white/70 via-cream-card/30 to-transparent blur-[1px]" />
-
-        {/* Ambient bottom bounce light */}
-        <div className="absolute bottom-[8%] right-[15%] w-[40%] h-[30%] rounded-full bg-cream-card/15 blur-[2px]" />
-
-        {/* Working Active Indicator (small badge when browsing) */}
+        <span className="h-1/3 w-1/3 rounded-full border border-white/60 bg-cream-card/75" />
         {state === 'working' && (
-          <span className="absolute bottom-1 right-1 w-2.5 h-2.5 bg-cream-card border border-primary-red rounded-full animate-ping" />
+          <span className="absolute bottom-1 right-1 w-2.5 h-2.5 bg-cream-card border border-primary-red rounded-full" />
         )}
       </div>
     </div>

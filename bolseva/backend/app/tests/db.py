@@ -12,7 +12,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from app.database.repositories import PostgresStore, SqliteStore
+from app.store import PostgresStore, SqliteStore
 
 PG_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
 SCHEMAS: set[str] = set()

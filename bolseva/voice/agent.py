@@ -95,6 +95,25 @@ validate(CONFIG, PROMPTS)
 
 _TAMIL = re.compile(r"[஀-௿]")
 _LATIN = re.compile(r"[A-Za-z]")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)")
+_URL_RE = re.compile(r"https?://\S+")
+_SECRET_RE = re.compile(r"secret://\S+")
+_ELEM_REF_RE = re.compile(r"\[e\d+\]")
+_MD_RE = re.compile(r"[*_`#~]+")
+
+
+def _clean_spoken(text: str) -> str:
+    """Strip markdown, links/URLs, element refs, secret handles, and duplicate consecutive sentences for TTS."""
+    if not text:
+        return ""
+    s = _MD_LINK_RE.sub(r"\1", text)
+    s = _URL_RE.sub("", s)
+    s = _SECRET_RE.sub("", s)
+    s = _ELEM_REF_RE.sub("", s)
+    s = _MD_RE.sub("", s)
+    s = re.sub(r"\s+", " ", s)
+    s = re.sub(r"\s+([.,?!])", r"\1", s).strip()
+    return s
 
 
 def script_language(text: str, fallback: str) -> str:
@@ -103,6 +122,33 @@ def script_language(text: str, fallback: str) -> str:
     if ta == 0 and la == 0:
         return fallback
     return "ta-IN" if ta >= la else "en-IN"
+
+
+_TANGLISH_MARKERS = frozenset({
+    "enna", "epdi", "eppadi", "illa", "illai", "irukku", "iruku", "panren", "pannunga",
+    "pannanum", "panna", "panniten", "sollunga", "sollu", "ungaloda", "ungha", "enga",
+    "vandhu", "varala", "varum", "aachu", "seri", "sari", "venum", "vendam", "ponga",
+    "parunga", "kitta", "athu", "ithu", "ippo", "appo", "apram", "romba", "konjam",
+    "nalla", "mudinjadhu", "mudichiten", "theriyala", "kaattala", "pesalam", "la",
+})
+
+
+def _looks_tanglish(text: str, *, min_hits: int = 2) -> bool:
+    words = [w.lower() for w in re.findall(r"[a-zA-Z]+", text or "")]
+    if not words:
+        return False
+    hits = sum(1 for w in words if w in _TANGLISH_MARKERS)
+    return hits >= min_hits or (len(words) >= 2 and hits / len(words) >= 0.3)
+
+
+def tts_language(text: str, fallback: str) -> str:
+    """Pick TTS language: Tamil script or Tanglish (Romanized Tamil) -> ta-IN, else en-IN."""
+    base = script_language(text, fallback)
+    if base == "ta-IN":
+        return "ta-IN"
+    if _looks_tanglish(text, min_hits=1 if fallback == "ta-IN" else 2):
+        return "ta-IN"
+    return base
 
 
 def requested_language(text: str) -> str | None:
@@ -225,6 +271,7 @@ class BolsevaVoiceAgent(Agent):
         self.greeting = greeting  # from the dispatch: what the web app showed but nobody has said yet
         self.feed: EventFeed | None = None
         self.turn_active = False
+        self._queued_replies: list[str] = []
         self.heard: list[tuple[str, float]] = []  # (final transcript, STT confidence) since the last turn
 
     def phrase(self, key: str) -> str:
@@ -233,19 +280,42 @@ class BolsevaVoiceAgent(Agent):
     def start_feed(self) -> None:
         if self.brain != "bolseva" or self.hooks.state.session_id is None or self.feed is not None:
             return
-        self.feed = EventFeed(self.hooks.client, self.hooks.state.session_id, phrase=self.phrase,
-                              on_reply=self._reply_outside_turn, repeat_window_s=CONFIG["brain"]["repeat_window_s"])
+        self.feed = EventFeed(
+            self.hooks.client,
+            self.hooks.state.session_id,
+            phrase=self.phrase,
+            on_reply=self._reply_outside_turn,
+            repeat_window_s=CONFIG["brain"]["repeat_window_s"],
+            on_screen_state=lambda w: setattr(self.hooks.state, "waiting_on_screen", w),
+        )
         self.feed.start()
+
+    def _emit_trace(self, kind: str, text: str, **extra: Any) -> None:
+        """Fire-and-forget voice STT/TTS trace to optional backend /api/trace/voice; never blocks."""
+        client = getattr(self.hooks, "client", None)
+        sid = getattr(self.hooks.state, "session_id", None)
+        if not client or not sid or not hasattr(client, "post_trace"):
+            return
+        try:
+            asyncio.create_task(client.post_trace(sid, kind, text, **extra))
+        except RuntimeError:
+            pass
 
     def _reply_outside_turn(self, text: str) -> None:
         """A reply the user did not trigger by voice (approval tapped, upload, follow-up): say it."""
-        if not self.turn_active:
-            self.session.say(text)
+        cleaned = _clean_spoken(text)
+        if not cleaned:
+            return
+        if self.turn_active:
+            self._queued_replies.append(cleaned)
+        else:
+            self.session.say(cleaned)
 
     async def on_enter(self) -> None:
         if self.brain == "bolseva" and not self.hooks.state.owns_session:
             for text in self.greeting or [self.phrase("voice_ready")]:
-                self.session.say(text)
+                if cleaned := _clean_spoken(text):
+                    self.session.say(cleaned)
             self.start_feed()
             return
         if self.brain == "bolseva":
@@ -256,7 +326,8 @@ class BolsevaVoiceAgent(Agent):
                 self.session.say(self.phrase("backend_down"))
                 return
             for r in replies:
-                self.session.say(r.text)
+                if cleaned := _clean_spoken(r.text):
+                    self.session.say(cleaned)
             self.start_feed()
         else:
             self.session.say(self.phrase("greeting"))
@@ -266,7 +337,12 @@ class BolsevaVoiceAgent(Agent):
         if (lang := requested_language(text)) is not None:
             await self.hooks.on_language_change(lang, explicit=True)
         elif not self.hooks.state.language_locked:
-            await self.hooks.on_language_change(script_language(text, self.hooks.state.lang), explicit=False)
+            if _looks_tanglish(text):
+                await self.hooks.on_language_change("ta-IN", explicit=False)
+            else:
+                detected = script_language(text, self.hooks.state.lang)
+                if not (self.hooks.state.lang.startswith("ta") and detected == "en-IN" and len(text.split()) < 4):
+                    await self.hooks.on_language_change(detected, explicit=False)
 
     async def llm_node(self, chat_ctx: llm.ChatContext, tools: list[llm.Tool],
                        model_settings: ModelSettings) -> AsyncIterable[llm.ChatChunk | str | FlushSentinel]:
@@ -277,46 +353,82 @@ class BolsevaVoiceAgent(Agent):
 
         user_text = next((m.text_content for m in reversed(chat_ctx.messages())
                           if m.role == "user" and m.text_content), "")
-        if not user_text:
+        if not user_text or not any(ch.isalnum() for ch in user_text):
             return
         b = CONFIG["brain"]
         started = time.perf_counter()
         self.turn_active = True
         progress = self.feed.begin_turn() if (self.feed and b["narrate"]) else asyncio.Queue()
-        # The backend call is never cancelled: on barge-in it still finishes (it may have side effects).
-        call = asyncio.ensure_future(self.hooks.on_user_turn(user_text, self._confidence_for(user_text)))
+        conf = self._confidence_for(user_text)
+        stream_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+        async def _pump_stream() -> Any:
+            turn_res = None
+            async for kind, item in self.hooks.on_user_turn_stream(user_text, conf):
+                if kind == "reply":
+                    await stream_q.put(("reply", item))
+                elif kind == "turn":
+                    turn_res = item
+            return turn_res
+
+        # Never cancel the backend turn: on barge-in side effects still finish cleanly.
+        call = asyncio.ensure_future(_pump_stream())
         spoken_replies: list[str] = []
+        spoken_norm: set[str] = set()
         try:
             said, last_said = 0, float("-inf")
-            getter: asyncio.Future | None = None
+            p_get: asyncio.Future | None = None
+            s_get: asyncio.Future | None = None
             try:
-                # Speak while the backend works: progress lines from the event feed (research, site
-                # opened, form filling); a short filler if nothing has been said after ack_after_s.
-                while not call.done():
-                    if getter is None:
-                        getter = asyncio.ensure_future(progress.get())
+                while not call.done() or not stream_q.empty():
+                    if not stream_q.empty():
+                        _, rep = stream_q.get_nowait()
+                        if cleaned := _clean_spoken(rep.text):
+                            norm = " ".join(cleaned.lower().split())
+                            if norm not in spoken_norm:
+                                spoken_norm.add(norm)
+                                spoken_replies.append(cleaned)
+                                yield cleaned
+                                yield FlushSentinel()
+                                said, last_said = said + 1, time.perf_counter()
+                        continue
+                    if s_get is None:
+                        s_get = asyncio.ensure_future(stream_q.get())
+                    if p_get is None:
+                        p_get = asyncio.ensure_future(progress.get())
                     wait_s = (max(0.0, started + b["ack_after_s"] - time.perf_counter())
                               if said == 0 and b.get("filler") else None)
-                    done, _ = await asyncio.wait({call, getter}, timeout=wait_s,
+                    done, _ = await asyncio.wait({call, s_get, p_get}, timeout=wait_s,
                                                  return_when=asyncio.FIRST_COMPLETED)
-                    if call in done:
-                        break
-                    now = time.perf_counter()
-                    if getter in done:
-                        line, getter = getter.result(), None
-                        if said == 0 or now - last_said >= b["narrate_min_gap_s"]:
+                    if s_get in done:
+                        _, rep = s_get.result()
+                        s_get = None
+                        if cleaned := _clean_spoken(rep.text):
+                            norm = " ".join(cleaned.lower().split())
+                            if norm not in spoken_norm:
+                                spoken_norm.add(norm)
+                                spoken_replies.append(cleaned)
+                                yield cleaned
+                                yield FlushSentinel()
+                                said, last_said = said + 1, time.perf_counter()
+                    elif p_get in done:
+                        line, p_get = _clean_spoken(p_get.result()), None
+                        now = time.perf_counter()
+                        if line and (said == 0 or now - last_said >= b["narrate_min_gap_s"]):
                             yield line
                             yield FlushSentinel()
                             said, last_said = said + 1, now
-                    elif said == 0:
+                    elif wait_s is not None and not done and said == 0:
                         yield self.phrase("ack")
                         yield FlushSentinel()
-                        said, last_said = 1, now
+                        said, last_said = 1, time.perf_counter()
+                    if call in done and stream_q.empty():
+                        break
             finally:
-                if getter is not None:
-                    getter.cancel()
+                for task in (p_get, s_get):
+                    if task is not None and not task.done():
+                        task.cancel()
             turn = await asyncio.shield(call)
-            spoken_replies = [r.text for r in turn.replies]  # the feed must not say these again
         except BackendBusy:
             yield self.phrase("still_working")
             return
@@ -328,10 +440,24 @@ class BolsevaVoiceAgent(Agent):
             self.turn_active = False
             if self.feed:
                 self.feed.end_turn(spoken_replies)
+
         self.tracker.brain(time.perf_counter() - started)
-        for r in turn.replies:
-            yield r.text
-            yield FlushSentinel()  # each reply becomes its own utterance: audio starts on the first
+        if turn is not None:
+            for r in turn.replies:
+                if cleaned := _clean_spoken(r.text):
+                    norm = " ".join(cleaned.lower().split())
+                    if norm not in spoken_norm:
+                        spoken_norm.add(norm)
+                        spoken_replies.append(cleaned)
+                        yield cleaned
+                        yield FlushSentinel()
+        while self._queued_replies:
+            queued = self._queued_replies.pop(0)
+            norm = " ".join(queued.lower().split())
+            if norm not in spoken_norm:
+                spoken_norm.add(norm)
+                yield queued
+                yield FlushSentinel()
 
     async def stt_node(self, audio, model_settings: ModelSettings):
         """Pass speech through unchanged, remembering how sure STT was of each final transcript."""
@@ -339,8 +465,11 @@ class BolsevaVoiceAgent(Agent):
             if (isinstance(ev, lk_stt.SpeechEvent) and ev.type == lk_stt.SpeechEventType.FINAL_TRANSCRIPT
                     and ev.alternatives):
                 alt = ev.alternatives[0]
-                self.heard.append((alt.text.strip(), alt.confidence))
-                self.heard = self.heard[-6:]
+                txt = alt.text.strip()
+                if txt and any(ch.isalnum() for ch in txt):
+                    self.heard.append((txt, alt.confidence))
+                    self.heard = self.heard[-6:]
+                    self._emit_trace("stt", txt, lang=self.hooks.state.lang, confidence=alt.confidence)
             yield ev
 
     def _confidence_for(self, user_text: str) -> float | None:
@@ -352,16 +481,24 @@ class BolsevaVoiceAgent(Agent):
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings) -> AsyncIterable[rtc.AudioFrame]:
         """Pick the voice from the text itself, so a Tamil reply is never read by the English voice."""
         it = text.__aiter__()
-        try:
-            first = await it.__anext__()
-        except StopAsyncIteration:
+        first = ""
+        async for chunk in it:
+            cleaned = _clean_spoken(chunk)
+            if cleaned:
+                first = cleaned
+                break
+        if not first:
             return
-        self.voices.use(script_language(first, self.hooks.state.lang))
+        tts_lang = tts_language(first, self.hooks.state.lang)
+        self.voices.use(tts_lang)
+        self._emit_trace("tts", first, lang=tts_lang)
 
         async def chained() -> AsyncIterable[str]:
             yield first
             async for chunk in it:
-                yield chunk
+                cleaned = _clean_spoken(chunk)
+                if cleaned:
+                    yield cleaned
 
         async for frame in Agent.default.tts_node(self, chained(), model_settings):
             yield frame
@@ -459,8 +596,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("user_state_changed")
     def _away(ev: agents.UserStateChangedEvent) -> None:
-        if ev.new_state == "away" and not agent.turn_active:
-            session.say(agent.phrase("listening"))
+        if ev.new_state == "away" and not agent.turn_active and not hooks.state.waiting_on_screen:
+            if cleaned := _clean_spoken(agent.phrase("listening")):
+                session.say(cleaned)
 
     @session.on("user_input_transcribed")
     def _transcribed(ev: agents.UserInputTranscribedEvent) -> None:
@@ -472,12 +610,14 @@ async def entrypoint(ctx: JobContext) -> None:
         recoverable = getattr(ev.error, "recoverable", True)
         log.error("pipeline error from %s (recoverable=%s): %s", type(ev.source).__name__, recoverable, ev.error)
         if not recoverable:  # fallbacks exhausted: tell the user instead of going silent
-            session.say(agent.phrase("error"))
+            if cleaned := _clean_spoken(agent.phrase("error")):
+                session.say(cleaned)
 
     async def _shutdown() -> None:
         if agent.feed:
             await agent.feed.stop()
         summary = await hooks.on_session_end()
+        await client.close()
         log.info("session ended; %s; usage=%s; summary=%s", tracker.summary(), tracker.usage, summary[:160])
 
     ctx.add_shutdown_callback(_shutdown)

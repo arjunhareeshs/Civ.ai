@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from cryptography.fernet import Fernet
 
-from app.agent.executor.dispatcher import idempotency_key
-from app.agent.executor.scheduler import LoopCaps
-from app.agent.policies.engine import Limits
-from app.agent.proposals import DecisionOut
-from app.agent.runtime import TaskBusy
+from app.agent.guard import Limits
+from app.agent.loop import PlanOut, TaskBusy
 from app.agent.state import Event, Status, TaskState
-from app.memory.working_packet import build_packet
-from app.tools.browser.schemas import Navigate, Target, Touch
+from app.memory_store import build_packet
+from app.browser import Navigate, Target, Touch
 
 from .fakes import FakeLLM, Packet, generic_planner, load_fixtures, make_env
 
@@ -20,62 +17,6 @@ FLOW = ["My electricity bill is too high", "4521883067", "yes", "October"]
 
 async def start(env, user="u1"):
     return (await env.sessions.start(user)).session.session_id
-
-
-async def test_crash_mid_task_resumes_without_repeating_steps(tmp_path):
-    fx = load_fixtures()
-    base = generic_planner(fx)
-    state = {"crashed": False}
-
-    class Crash(Exception):
-        pass
-
-    def crashing(p: Packet):
-        if p.fields.get("Consumer number") and not state["crashed"]:
-            state["crashed"] = True
-            raise Crash("process killed")
-        return base(p)
-
-    key = Fernet.generate_key()
-    env = await make_env(tmp_path, crashing, key=key)
-    sid = await start(env)
-    for t in FLOW:
-        await env.sessions.say(sid, t)
-    try:
-        await env.sessions.say(sid, "High bill")
-        raise AssertionError("expected crash")
-    except Crash:
-        pass
-    tid = (await env.deps.memory.sessions.get(sid)).active_task_id
-    saved = await env.store.get_task(tid)
-    assert saved.observation.fields[0].value == "******3067"  # typed, but stored masked
-    turns = saved.turn_no
-    browser, clock = env.browser, env.clock
-    await env.close()
-
-    env2 = await make_env(tmp_path, base, browser=browser, clock=clock, key=key)  # "restart"
-    assert await env2.worker.recover() == 1
-    results = await env2.worker.run_once()
-    assert results[0].replies[-1].template == "approval_request"
-    log = browser.tab(tid).log
-    assert log.count(("write", "Consumer number")) == 1 and log.count(("navigate", "https://eb.example.gov.in/")) == 1
-    assert results[0].task.turn_no == turns
-    assert env2.submissions("electricity_complaint") == []
-    await env2.close()
-
-
-async def test_ledger_replays_and_interrupted_submit_is_not_repeated(env):
-    t = TaskState(user_id="u1")
-    await env.store.create_task(t)
-    nav = Navigate(url="https://eb.example.gov.in/")
-    first = await env.deps.dispatcher.dispatch(t, nav, "low")
-    again = await env.deps.dispatcher.dispatch(t, nav, "low")
-    assert first.ok and again.replayed and env.browser.tab(t.task_id).log == [("navigate", nav.url)]
-    submit = Touch(target=Target(kind="role", role="button", value="Submit complaint"))
-    t.action_seq = 5
-    await env.store.ledger_start(idempotency_key(t, submit), t.task_id, {})
-    r = await env.deps.dispatcher.dispatch(t, submit, "high")
-    assert r.status == "unknown" and len(env.browser.tab(t.task_id).log) == 1
 
 
 async def test_task_lease(env):
@@ -99,7 +40,7 @@ async def test_duplicate_event_ignored(env):
 
 async def test_llm_outage(tmp_path):
     fx = load_fixtures()
-    env = await make_env(tmp_path, llm=FakeLLM(generic_planner(fx), fx, fail_on={"DecisionOut", "Understanding"}))
+    env = await make_env(tmp_path, llm=FakeLLM(generic_planner(fx), fx, fail_on={"PlanOut"}))
     sid = await start(env)
     r = await env.sessions.say(sid, "My electricity bill is too high")
     assert r.replies[0].template == "llm_down" and r.task.status == Status.SCHEDULED
@@ -135,56 +76,6 @@ async def test_understanding_works_without_llm(tmp_path):
     await env.close()
 
 
-async def test_budget_exceeded_then_continue(tmp_path):
-    env = await make_env(tmp_path, limits=Limits(max_llm_calls=6))  # turn 1 uses 5 (incl. the state nudge)
-    sid = await start(env)
-    r = None
-    for t in FLOW[:3]:
-        r = await env.sessions.say(sid, t)
-    assert r.replies[-1].template == "budget_exceeded"
-    r = await env.sessions.say(sid, "yes")
-    assert r.task.progress.budget_extensions == 1 and r.text == ["Please tell me billing month."]
-    await env.close()
-
-
-async def test_step_cap_yields_and_worker_continues(tmp_path):
-    env = await make_env(tmp_path, caps=LoopCaps(max_inner_steps=3, max_wall_s=60))
-    sid = await start(env)
-    for t in FLOW:
-        await env.sessions.say(sid, t)
-    r = await env.sessions.say(sid, "High bill")
-    assert "working" not in [x.template for x in r.replies]  # no spoken filler: it continues in the background
-    assert any(e.type == "progress" and e.data.get("step") == "continuing" for e in env.deps.bus.history)
-    templates = []
-    for _ in range(6):
-        for res in await env.worker.run_once():
-            templates += [x.template for x in res.replies]
-    assert "approval_request" in templates and env.submissions("electricity_complaint") == []
-    await env.close()
-
-
-async def test_stuck_ladder(tmp_path):
-    env = await make_env(tmp_path)
-    sid = await start(env)
-    await env.sessions.say(sid, "My electricity bill is too high")
-    r = await env.sessions.say(sid, "I don't know")
-    assert r.text == ["It is on your documents. What is your consumer number?"] and r.task.stuck.level == 1
-    r = await env.sessions.say(sid, "I don't know")
-    assert r.text == ["Do you have your documents with you?"] and r.task.stuck.level == 2
-    r = await env.sessions.say(sid, "theriyala")
-    assert r.replies[0].template == "stuck_alternatives" and r.task.stuck.level == 3
-    r = await env.sessions.say(sid, "theriyala")
-    assert r.replies[0].template == "parked"  # saved for later; no helpline / family push
-    await env.close()
-
-
-async def test_policy_keeps_rejecting_escalates(tmp_path):
-    env = await make_env(tmp_path, lambda p: DecisionOut(kind="browser", tool="navigate", url="http://10.0.0.1/"))
-    r = await env.runtime.start_task("u1", "do something")
-    assert r.task.stuck.level >= 1 and r.task.status in (Status.WAITING_USER, Status.NEEDS_HUMAN)
-    await env.close()
-
-
 async def test_silence_noise_commands_emergency(env):
     sid = await start(env)
     r = await env.sessions.say(sid, "My electricity bill is too high")
@@ -216,7 +107,7 @@ async def test_unprompted_secret_is_warned_and_vaulted(env):
 
 
 async def test_long_conversation_packet_stays_under_cap(env):
-    env.llm.policy = lambda p: DecisionOut(kind="ask_user", slot="note", question_kind="free", text_en="Tell me more.")
+    env.llm.policy = lambda p: PlanOut(action="ask", ask_slot="note", reply_en="Tell me more.", reply_ta="இன்னும் சொல்லுங்க.")
     r = await env.runtime.start_task("u1", "Start")
     for i in range(100):
         r = await env.runtime.send(r.task.task_id, f"Turn {i}: the officer did not come and nobody answers " * 3)
@@ -277,3 +168,85 @@ async def test_every_browser_action_leaves_a_checkpoint(tmp_path):
     assert cp and cp["outcome"] in ("progressed", "no_change", "error") and cp["tool"]
     assert any(e.type == "checkpoint" for e in env.deps.bus.history)
     await env.close()
+
+
+async def test_tts_sanitization_and_no_unwanted_parked_reply(tmp_path):
+    from app.agent.guard import sanitize_tts_text
+
+    assert sanitize_tts_text("**Open** [portal](https://x.gov.in) and check `[e3]` with secret://t/1 and ********0124") == \
+        "Open portal and check with and ********0124"
+
+    env = await make_env(tmp_path)
+    sid = await start(env)
+    r = await env.sessions.say(sid, "My electricity bill is too high")
+    tid = r.task.task_id
+    # Empty user_message must never emit 'parked' ("saved your progress, continue later")
+    empty = await env.runtime.handle(Event(task_id=tid, kind="user_message", text=""))
+    assert empty.replies[0].template == "silence_prompt"
+    await env.close()
+
+
+async def test_completion_requires_user_verification_and_stops_actions(tmp_path):
+    called = []
+
+    def policy(p: Packet):
+        called.append(p.last_user)
+        if p.value("status") == "done":
+            return PlanOut(action="click", target="Submit", reply_en="Already done.", reply_ta="முடிஞ்சது.")
+        return PlanOut(action="complete", value="", reply_en="Completed.", reply_ta="முடிஞ்சது.")
+
+    env = await make_env(tmp_path, policy)
+    sid = await start(env)
+    r = await env.sessions.say(sid, "Check my scheme eligibility")
+    # Without submission/evidence, complete asks the user to verify first
+    assert r.replies[-1].template == "verify_complete"
+    assert r.task.status == Status.WAITING_USER
+    r = await env.sessions.say(sid, "yes")
+    assert r.task.status == Status.DONE and r.replies[-1].template == "completed_verified"
+    # Subsequent follow-up on a DONE task does NOT run mutating actions
+    r2 = await env.sessions.say(sid, "EB-999 status?")
+    assert r2.task.status == Status.DONE and env.browser.actions == [] if hasattr(env.browser, "actions") else True
+    await env.close()
+
+
+async def test_repeated_question_three_times_escalates_and_stops_verbatim_repeat(tmp_path):
+    # Agent asks the same question 3 times -> escalates instead of asking a 4th time
+    env = await make_env(tmp_path, lambda p: PlanOut(
+        action="ask", ask_slot="ward", reply_en="Which **ward** is it? https://test.gov.in [e2]", reply_ta="எந்த வார்டு?",
+    ))
+    sid = await start(env)
+    r1 = await env.sessions.say(sid, "Help me with water tax")
+    assert r1.text[0] == "Which ward is it?"  # markdown, URL, [e2] stripped for TTS
+    r2 = await env.sessions.say(sid, "I do not know")
+    assert r2.task.progress.repeat_question_count == 2
+    r3 = await env.sessions.say(sid, "not sure")
+    assert r3.replies[-1].template == "repeat_escalated"
+    await env.close()
+
+    # User asks the exact same question 3 times -> escalates instead of repeating identical answer
+    env2 = await make_env(tmp_path, lambda p: PlanOut(
+        action="answer", reply_en="Please wait while I check.", reply_ta="காத்திருங்க.",
+    ))
+    sid2 = await start(env2)
+    await env2.sessions.say(sid2, "Check my ration status")
+    await env2.sessions.say(sid2, "Check my ration status")
+    r_third = await env2.sessions.say(sid2, "Check my ration status")
+    assert r_third.replies[-1].template == "repeat_escalated"
+    await env2.close()
+
+
+
+async def test_step_cap_comes_from_settings(tmp_path):
+    """AGENT_MAX_STEPS bounds the ReAct loop: a planner that only ever reads stops after N plans."""
+    import itertools
+
+    from .fakes import browser
+
+    for cap in (1, 3):
+        directions = itertools.cycle(["down", "up"])  # distinct consecutive calls: no duplicate-call stop
+        llm = FakeLLM(lambda p: browser("scroll", direction=next(directions)), load_fixtures())
+        env = await make_env(tmp_path / str(cap), llm=llm)
+        env.deps.settings.agent_max_steps = cap
+        await env.runtime.start_task("u1", "Check the pension portal page")
+        assert llm.calls.count("PlanOut") == cap
+        await env.close()

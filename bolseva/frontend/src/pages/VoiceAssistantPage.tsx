@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ListTodo, Check, X, Copy, PhoneOff, Paperclip, SendHorizontal, Volume2 } from 'lucide-react';
+import { ListTodo, RotateCcw, Check, X, Copy, PhoneOff, Paperclip, SendHorizontal, Volume2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { BolSevaOrb } from '../components/assistant/BolSevaOrb';
 import { VoiceWaveform } from '../components/assistant/VoiceWaveform';
 import { BrowserLiveCard } from '../components/live/BrowserLiveCard';
@@ -16,6 +16,8 @@ interface VoiceAssistantPageProps {
   language: SupportedLanguage;
   onLanguageToggle: () => void;
   onOpenTasks: () => void;
+  fresh?: boolean; // started from "New conversation": don't offer to resume the last task
+  onNewConversation?: () => void;
 }
 
 const T = {
@@ -57,7 +59,9 @@ const T = {
 
 const sizeLabel = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, language, onLanguageToggle, onOpenTasks }) => {
+export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({
+  userId, language, onLanguageToggle, onOpenTasks, fresh = false, onNewConversation,
+}) => {
   const t = T[language];
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [assistantState, setAssistantState] = useState<AssistantState>('thinking');
@@ -66,6 +70,7 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
   const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState<(FileUploadArtifact & { artifactId?: string })[]>([]);
   const [browserHidden, setBrowserHidden] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const listEnd = useRef<HTMLDivElement>(null);
@@ -100,14 +105,18 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
   useEffect(() => {
     let alive = true;
     api
-      .startSession(userId, language)
+      .startSession(userId, language, !fresh)
       .then((s) => {
-        if (!alive) return;
+        if (!alive) {
+          api.endSession(s.session_id).catch(() => undefined);
+          return;
+        }
         setSessionId(s.session_id);
         s.replies.forEach((r) => addMessage({ role: 'assistant', text: r.text, lang: r.lang as SupportedLanguage, choices: r.choices }));
         setAssistantState('idle');
       })
       .catch((e) => {
+        if (!alive) return;
         setNotice(`BolSeva is not reachable (${e instanceof Error ? e.message : 'network'}).`);
         setAssistantState('error');
       });
@@ -128,9 +137,13 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
     // Block body: scrollIntoView returns a Promise in newer Chrome, and an effect may only return a cleanup.
     listEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [conv.messages.length]);
+
+  const liveBrowserTaskId = conv.liveBrowser?.taskId;
+  const liveBrowserHandoff = conv.liveBrowser?.hasHandoff;
+  const liveBrowserUrl = conv.liveBrowser?.url;
   useEffect(() => {
-    if (conv.liveBrowser) setBrowserHidden(false);
-  }, [conv.liveBrowser?.taskId]);
+    if (liveBrowserTaskId) setBrowserHidden(false);
+  }, [liveBrowserTaskId, liveBrowserHandoff, liveBrowserUrl]);
 
   // The orb follows the voice agent while a call is on, the backend otherwise.
   const orbState: AssistantState = voice.active
@@ -143,16 +156,33 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
     if (!msg || !sessionId || busy) return;
     setDraft('');
     setNotice('');
-    if (voice.active && (await voice.sendText(msg))) {
-      addMessage({ role: 'user', text: msg, lang: language }); // the agent answers aloud and on screen
-      return;
+    try {
+      if (voice.active && (await voice.sendText(msg))) {
+        addMessage({ role: 'user', text: msg, lang: language }); // the agent answers aloud and on screen
+        return;
+      }
+    } catch {
+      /* fall back to HTTP when LiveKit room is not connected yet */
     }
+    voice.clearCaption();
     addMessage({ role: 'user', text: msg, lang: language });
     setBusy(true);
     setAssistantState('thinking');
     try {
       const r = await api.sendMessage(sessionId, msg);
       showReplies(r.replies);
+      if (r.browser && r.browser.url) {
+        conv.setLiveBrowser((prev) => ({
+          isActive: true,
+          taskId: r.browser!.task_id,
+          url: r.browser!.url,
+          pageTitle: r.browser!.title || r.browser!.url,
+          control: prev?.taskId === r.browser!.task_id ? prev.control : 'user',
+          currentAction: prev?.taskId === r.browser!.task_id ? prev.currentAction : 'Page loaded',
+          actions: prev?.taskId === r.browser!.task_id ? prev.actions : [],
+          hasHandoff: false,
+        }));
+      }
       setAssistantState(r.status === 'done' ? 'completed' : 'idle');
     } catch (e) {
       setNotice(e instanceof ApiError && e.status === 409 ? 'Still working on your last request…' : `Could not send (${(e as Error).message}).`);
@@ -213,6 +243,19 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
     }
   };
 
+  /** End this conversation (and the call) and start a clean one. Open tasks stay in My Tasks. */
+  const newConversation = async () => {
+    if (voice.active) await voice.stop().catch(() => undefined);
+    if (sessionId) await api.endSession(sessionId).catch(() => undefined);
+    onNewConversation?.();
+  };
+
+  const toggleLang = () => {
+    const next: SupportedLanguage = language === 'en' ? 'ta' : 'en';
+    onLanguageToggle();
+    if (sessionId) api.setLanguage(sessionId, next).catch(() => undefined);
+  };
+
   const micButton = async () => {
     if (!voice.active && health && !health.features.voice) {
       setNotice(health.missing.find((m) => m.startsWith('Voice')) || 'Voice key not set.');
@@ -231,21 +274,31 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
   const browser = conv.liveBrowser && !browserHidden ? conv.liveBrowser : null;
 
   return (
-    <div className="h-screen bg-sandal-bg flex flex-col p-4 sm:p-6 max-w-4xl mx-auto overflow-hidden relative">
-      <header className="flex items-center justify-between py-1 shrink-0 z-20">
-        <div className="flex items-center gap-2">
-          <span className="font-bold text-charcoal text-xl tracking-tight">BolSeva</span>
-          <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${voice.active ? 'bg-calm-green/15 text-calm-green' : 'bg-primary-red/10 text-primary-red'}`}>
+    <div className={`app-shell ${browser ? '!max-w-none !px-3 !py-2.5 sm:!px-4 sm:!py-3' : ''}`}>
+      <header className={`flex items-center justify-between gap-4 border-b border-sand-border shrink-0 z-20 ${browser ? 'pb-2' : 'pb-4'}`}>
+        <div className="flex items-center gap-2.5">
+          <span className="font-semibold text-charcoal text-xl tracking-tight">BolSeva</span>
+          <span className={`text-[11px] px-2 py-1 rounded-md font-medium border ${voice.active ? 'bg-calm-green-light text-calm-green border-calm-green/25' : 'bg-primary-red-light text-primary-red border-primary-red/20'}`}>
             {voice.active ? `${t.voice} · ${voice.state}` : t.voice}
           </span>
           {!isConnected && sessionId && <span className="text-[11px] text-warm-gray">{t.offline}</span>}
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={onOpenTasks} className="p-2 sm:px-3 sm:py-1.5 rounded-full bg-cream-card hover:bg-white border border-sand-border text-charcoal text-xs font-semibold flex items-center gap-1.5">
+          {onNewConversation && (
+            <button
+              onClick={newConversation}
+              className="app-control px-2.5 sm:px-3"
+              title={language === 'ta' ? 'புதிய உரையாடல்' : 'New conversation'}
+            >
+              <RotateCcw className="w-4 h-4 text-warm-gray" />
+              <span className="hidden sm:inline">{language === 'ta' ? 'புதிய உரையாடல்' : 'New conversation'}</span>
+            </button>
+          )}
+          <button onClick={onOpenTasks} className="app-control px-2.5 sm:px-3">
             <ListTodo className="w-4 h-4 text-warm-gray" />
             <span className="hidden sm:inline">{t.tasks}</span>
           </button>
-          <button onClick={onLanguageToggle} className="px-3 py-1 rounded-full border border-sand-border bg-cream-card text-charcoal text-xs font-bold hover:border-primary-red">
+          <button onClick={toggleLang} className="app-control min-h-8 px-2.5 font-semibold">
             {language === 'ta' ? 'English' : 'தமிழ்'}
           </button>
         </div>
@@ -262,77 +315,197 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
         </div>
       )}
 
-      <main className="flex-1 flex flex-col my-2 w-full overflow-y-auto min-h-0">
-        {/* Voice presence + live captions */}
-        <div className={`flex ${browser ? 'items-center gap-3 bg-cream-card/90 px-4 py-2.5 rounded-2xl border border-sand-border mb-3' : 'flex-col items-center text-center pt-4'}`}>
-          <div className={browser ? '' : 'mb-5 cursor-pointer'} onClick={browser ? undefined : micButton}>
-            <BolSevaOrb state={orbState} size={browser ? 'sm' : 'hero'} audioLevel={level} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 className={browser ? 'text-sm sm:text-base font-semibold text-charcoal line-clamp-2' :'text-2xl sm:text-3xl font-bold text-charcoal leading-snug px-4'}>{subtitle}</h2>
-            {conv.progressText && (orbState === 'working' || orbState === 'thinking') && (
-              <p className="text-xs text-warm-gray mt-1 truncate">{conv.progressText}</p>
+      <main className={`flex-1 flex flex-col w-full min-h-0 ${browser ? 'my-1.5 overflow-hidden' : 'my-2 overflow-y-auto'}`}>
+        {browser ? (
+          <div className="flex-1 flex min-h-0 gap-2 w-full relative">
+            {/* Main full-height embedded live browser */}
+            <div className="flex-1 min-w-0 flex flex-col min-h-0">
+              <BrowserLiveCard state={browser} onAttach={() => fileInputRef.current?.click()} onClose={() => setBrowserHidden(true)} />
+            </div>
+
+            {/* Right-side Co-Pilot slider: collapsed = voice agent icon only; expanded = compact voice chat */}
+            {!copilotOpen ? (
+              <button
+                type="button"
+                onClick={() => setCopilotOpen(true)}
+                title={language === 'ta' ? 'உதவிப் பலகையைத் திற' : 'Open voice co-pilot'}
+                aria-label="Open voice co-pilot"
+                className="w-14 sm:w-16 shrink-0 flex flex-col items-center justify-center gap-3 rounded-2xl border border-sand-border bg-cream-card/95 shadow-elevated hover:border-primary-red/50 transition-colors px-1.5 py-4"
+              >
+                <ChevronLeft className="w-4 h-4 text-warm-gray" />
+                <BolSevaOrb state={orbState} size="sm" audioLevel={level} />
+                {voice.active && voice.micOn && (
+                  <VoiceWaveform isActive={voice.micOn} audioLevel={voice.userLevel} barsCount={3} />
+                )}
+              </button>
+            ) : (
+              <aside className="w-80 sm:w-96 shrink-0 flex flex-col min-h-0 rounded-2xl border border-sand-border bg-cream-card shadow-elevated overflow-hidden">
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-sand-border bg-white/60 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="cursor-pointer shrink-0" onClick={micButton}>
+                      <BolSevaOrb state={orbState} size="sm" audioLevel={level} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-charcoal truncate">{subtitle}</p>
+                      {(conv.progressText || userCaption) && (
+                        <p className="text-[11px] text-warm-gray truncate">{userCaption || conv.progressText}</p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCopilotOpen(false)}
+                    title={language === 'ta' ? 'சுருக்கு' : 'Collapse co-pilot'}
+                    aria-label="Collapse voice co-pilot"
+                    className="p-1.5 rounded-lg text-warm-gray hover:text-charcoal hover:bg-sandal-bg/70 shrink-0"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {voice.needsAudioTap && (
+                  <button onClick={voice.unlockAudio} className="mx-3 mt-2 px-3 py-1.5 rounded-full bg-primary-red text-white text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0">
+                    <Volume2 className="w-3.5 h-3.5" /> {t.tapAudio}
+                  </button>
+                )}
+
+                <div className="flex-1 overflow-y-auto p-3 space-y-2 min-h-0">
+                  {conv.messages.slice(-16).map((m) => (
+                    <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`px-3 py-2 rounded-2xl text-xs max-w-[88%] ${m.role === 'user' ? 'bg-primary-red text-white' : 'bg-white border border-sand-border text-charcoal'}`}>
+                        {m.text}
+                        {!!m.choices?.length && m.role === 'assistant' && (
+                          <div className="flex flex-wrap gap-1 mt-1.5">
+                            {m.choices.map((c) => (
+                              <button key={c} onClick={() => send(c)} className="text-[11px] px-2 py-0.5 rounded-full border border-sand-border bg-sandal-bg hover:border-primary-red">
+                                {c}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {uploads.map((u) => (
+                    <FileUploadCard key={u.id} artifact={u} onRemove={() => removeUpload(u.id)} />
+                  ))}
+                  <div ref={listEnd} />
+                </div>
+
+                <div className="p-2.5 border-t border-sand-border bg-white/70 space-y-2 shrink-0">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send(draft);
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      placeholder={t.type}
+                      disabled={!sessionId}
+                      className="flex-1 min-h-9 px-3 py-1.5 text-xs rounded-lg bg-cream-card border border-sand-border text-charcoal placeholder:text-warm-gray/60 focus:outline-none focus:ring-1 focus:ring-primary-red/40"
+                    />
+                    <button type="submit" disabled={!draft.trim() || !sessionId || busy} className="app-icon-control !h-9 !w-9" aria-label="Send">
+                      <SendHorizontal className="w-4 h-4" />
+                    </button>
+                  </form>
+                  <div className="flex items-center justify-center gap-3">
+                    <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!sessionId} className="app-icon-control !h-9 !w-9" title="Attach a photo or PDF" aria-label="Attach a photo or PDF">
+                      <Paperclip className="w-4 h-4 text-primary-red" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={micButton}
+                      disabled={!sessionId || voice.state === 'connecting'}
+                      className={`p-2.5 rounded-full shadow-sm border border-primary-red text-white ${voice.active && voice.micOn ? 'bg-primary-red ring-2 ring-primary-red/20' : 'bg-primary-red hover:bg-primary-red-hover'} disabled:opacity-60`}
+                      title={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
+                      aria-label={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
+                    >
+                      {voice.active && !voice.micOn ? <IconMicOff className="w-5 h-5" /> : <IconMic className="w-5 h-5" />}
+                    </button>
+                    {voice.active && (
+                      <button type="button" onClick={voice.stop} className="app-icon-control !h-9 !w-9" title="End voice call" aria-label="End voice call">
+                        <PhoneOff className="w-4 h-4 text-primary-red" />
+                      </button>
+                    )}
+                    <button type="button" onClick={voice.toggleMute} disabled={!voice.active} className="app-icon-control !h-9 !w-9" title={voice.muted ? 'Unmute BolSeva' : 'Mute BolSeva'} aria-label={voice.muted ? 'Unmute BolSeva' : 'Mute BolSeva'}>
+                      {voice.muted ? <IconVolumeOff className="w-4 h-4 text-warm-gray" /> : <IconVolume className="w-4 h-4 text-primary-red" />}
+                    </button>
+                  </div>
+                </div>
+              </aside>
             )}
           </div>
-          {voice.active && (voice.micOn || userCaption) && (
-            <div className={`${browser ? '' : 'mt-4'} flex items-center gap-2.5 px-4 py-2 rounded-full bg-primary-red-light border border-primary-red/30 text-charcoal max-w-full`}>
-              <VoiceWaveform isActive={voice.micOn} audioLevel={voice.userLevel} barsCount={5} />
-              {!browser && <span className="text-sm font-medium truncate">{userCaption || (voice.micOn ? t.listening : '')}</span>}
-            </div>
-          )}
-        </div>
-
-        {voice.needsAudioTap && (
-          <button onClick={voice.unlockAudio} className="mx-auto my-2 px-4 py-2 rounded-full bg-primary-red text-white text-sm font-semibold flex items-center gap-2">
-            <Volume2 className="w-4 h-4" /> {t.tapAudio}
-          </button>
-        )}
-
-        {browser && (
-          <div className="w-full">
-            <BrowserLiveCard state={browser} onAttach={() => fileInputRef.current?.click()} onClose={() => setBrowserHidden(true)} />
-          </div>
-        )}
-
-        {/* Conversation */}
-        {!browser && conv.messages.length > 1 && (
-          <div className="mt-6 w-full max-w-2xl mx-auto space-y-2">
-            {conv.messages.slice(-12).map((m) => (
-              <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div className={`px-3 py-2 rounded-2xl text-sm max-w-[85%] ${m.role === 'user' ? 'bg-primary-red text-white' : 'bg-cream-card border border-sand-border text-charcoal'}`}>
-                  {m.text}
-                  {!!m.choices?.length && m.role === 'assistant' && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {m.choices.map((c) => (
-                        <button key={c} onClick={() => send(c)} className="text-xs px-2.5 py-1 rounded-full border border-sand-border bg-white hover:border-primary-red">
-                          {c}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+        ) : (
+          <>
+            {/* Voice presence + live captions */}
+            <div className="flex flex-col items-center text-center pt-5 sm:pt-7">
+              <div className="mb-4 sm:mb-6 cursor-pointer" onClick={micButton}>
+                <BolSevaOrb state={orbState} size="hero" audioLevel={level} />
               </div>
-            ))}
-            <div ref={listEnd} />
-          </div>
-        )}
+              <div className="min-w-0 flex-1">
+                <h2 className="text-xl sm:text-3xl font-semibold text-charcoal leading-snug px-4 line-clamp-2">{subtitle}</h2>
+                {conv.progressText && (orbState === 'working' || orbState === 'thinking') && (
+                  <p className="text-xs text-warm-gray mt-1 truncate">{conv.progressText}</p>
+                )}
+              </div>
+              {voice.active && (voice.micOn || userCaption) && (
+                <div className="mt-4 flex items-center gap-2.5 px-4 py-2 rounded-lg bg-primary-red-light border border-primary-red/30 text-charcoal max-w-full">
+                  <VoiceWaveform isActive={voice.micOn} audioLevel={voice.userLevel} barsCount={5} />
+                  <span className="text-sm font-medium truncate">{userCaption || (voice.micOn ? t.listening : '')}</span>
+                </div>
+              )}
+            </div>
 
-        {!browser && uploads.length > 0 && (
-          <div className="w-full max-w-md mx-auto">
-            {uploads.map((u) => (
-              <FileUploadCard key={u.id} artifact={u} onRemove={() => removeUpload(u.id)} />
-            ))}
-          </div>
-        )}
-
-        {!browser && conv.messages.length <= 1 && (
-          <div className="mt-8 flex flex-wrap justify-center gap-2 max-w-md mx-auto">
-            {t.suggestions.map((s) => (
-              <button key={s} onClick={() => send(s)} className="text-xs px-3 py-1.5 rounded-full bg-cream-card border border-sand-border text-charcoal hover:border-primary-red">
-                {s}
+            {voice.needsAudioTap && (
+              <button onClick={voice.unlockAudio} className="mx-auto my-2 px-4 py-2 rounded-full bg-primary-red text-white text-sm font-semibold flex items-center gap-2">
+                <Volume2 className="w-4 h-4" /> {t.tapAudio}
               </button>
-            ))}
-          </div>
+            )}
+
+            {/* Conversation */}
+            {conv.messages.length > 1 && (
+              <div className="mt-6 w-full max-w-2xl mx-auto space-y-2">
+                {conv.messages.slice(-12).map((m) => (
+                  <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                    <div className={`px-3 py-2 rounded-2xl text-sm max-w-[85%] ${m.role === 'user' ? 'bg-primary-red text-white' : 'bg-cream-card border border-sand-border text-charcoal'}`}>
+                      {m.text}
+                      {!!m.choices?.length && m.role === 'assistant' && (
+                        <div className="flex flex-wrap gap-1.5 mt-2">
+                          {m.choices.map((c) => (
+                            <button key={c} onClick={() => send(c)} className="text-xs px-2.5 py-1 rounded-full border border-sand-border bg-white hover:border-primary-red">
+                              {c}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                <div ref={listEnd} />
+              </div>
+            )}
+
+            {uploads.length > 0 && (
+              <div className="w-full max-w-md mx-auto">
+                {uploads.map((u) => (
+                  <FileUploadCard key={u.id} artifact={u} onRemove={() => removeUpload(u.id)} />
+                ))}
+              </div>
+            )}
+
+            {conv.messages.length <= 1 && (
+              <div className="mt-8 flex flex-wrap justify-center gap-2 max-w-md mx-auto">
+                {t.suggestions.map((s) => (
+                  <button key={s} onClick={() => send(s)} className="text-xs px-3 py-2 rounded-lg bg-cream-card border border-sand-border text-charcoal hover:border-primary-red transition-colors">
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
         )}
 
         {conv.completion && (
@@ -357,7 +530,7 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
       </main>
 
       {conv.approval && (
-        <div className="absolute inset-x-4 bottom-28 z-30 bg-soft-amber-light/95 backdrop-blur-md border-2 border-soft-amber rounded-2xl p-4 shadow-elevated max-w-md mx-auto">
+        <div className="shrink-0 my-2 z-30 bg-soft-amber-light/95 backdrop-blur-md border-2 border-soft-amber rounded-2xl p-4 shadow-elevated max-w-md mx-auto w-full">
           <div className="flex items-center gap-2 text-xs font-bold text-soft-amber uppercase mb-1">
             <IconShield className="w-4 h-4" />
             <span>{t.confirm}</span>
@@ -380,9 +553,9 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
         </div>
       )}
 
-      <footer className="pt-2 pb-1 shrink-0 z-20 space-y-3">
-        {/* Website mode is voice + browser only: no typing box. */}
-        {!browser && (
+      <input type="file" ref={fileInputRef} onChange={onFile} className="hidden" accept="image/jpeg,image/png,image/webp,application/pdf" />
+      {!browser && (
+      <footer className="mt-3 border-t border-sand-border pt-4 shrink-0 z-20 space-y-3">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -395,17 +568,15 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
             onChange={(e) => setDraft(e.target.value)}
             placeholder={t.type}
             disabled={!sessionId}
-            className="flex-1 px-4 py-2.5 rounded-2xl bg-cream-card border border-sand-border text-charcoal placeholder:text-warm-gray/60 focus:outline-none focus:ring-2 focus:ring-primary-red/30"
+            className="flex-1 min-h-11 px-4 py-2 rounded-lg bg-cream-card border border-sand-border text-charcoal placeholder:text-warm-gray/60 focus:outline-none focus:ring-2 focus:ring-primary-red/30"
           />
-          <button type="submit" disabled={!draft.trim() || !sessionId || busy} className="p-2.5 rounded-full bg-cream-card border border-sand-border text-charcoal disabled:opacity-40" aria-label="Send">
+          <button type="submit" disabled={!draft.trim() || !sessionId || busy} className="app-icon-control" aria-label="Send">
             <SendHorizontal className="w-5 h-5" />
           </button>
         </form>
-        )}
 
         <div className="max-w-md mx-auto flex items-center justify-center gap-4">
-          <input type="file" ref={fileInputRef} onChange={onFile} className="hidden" accept="image/jpeg,image/png,image/webp,application/pdf" />
-          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!sessionId} className="p-3 rounded-full bg-cream-card border border-sand-border hover:bg-white disabled:opacity-40" title="Attach a photo or PDF" aria-label="Attach a photo or PDF">
+          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!sessionId} className="app-icon-control" title="Attach a photo or PDF" aria-label="Attach a photo or PDF">
             <Paperclip className="w-5 h-5 text-primary-red" />
           </button>
 
@@ -413,7 +584,7 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
             type="button"
             onClick={micButton}
             disabled={!sessionId || voice.state === 'connecting'}
-            className={`p-5 rounded-full shadow-orb active:scale-95 text-white ${voice.active && voice.micOn ? 'bg-primary-red ring-8 ring-primary-red/25' : 'bg-primary-red hover:bg-primary-red-hover'} disabled:opacity-60`}
+            className={`p-5 rounded-full shadow-orb border border-primary-red active:scale-95 text-white transition-[transform,background-color,box-shadow] ${voice.active && voice.micOn ? 'bg-primary-red ring-4 ring-primary-red/20' : 'bg-primary-red hover:bg-primary-red-hover'} disabled:opacity-60`}
             title={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
             aria-label={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
           >
@@ -421,19 +592,20 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({ userId, 
           </button>
 
           {voice.active ? (
-            <button type="button" onClick={voice.stop} className="p-3 rounded-full bg-cream-card border border-sand-border hover:bg-white" title="End voice call" aria-label="End voice call">
+            <button type="button" onClick={voice.stop} className="app-icon-control" title="End voice call" aria-label="End voice call">
               <PhoneOff className="w-5 h-5 text-primary-red" />
             </button>
           ) : (
             <span className="w-11" />
           )}
 
-          <button type="button" onClick={voice.toggleMute} disabled={!voice.active} className="p-3 rounded-full bg-cream-card border border-sand-border hover:bg-white disabled:opacity-40" title={voice.muted ? 'Unmute BolSeva' : 'Mute BolSeva'} aria-label={voice.muted ? 'Unmute BolSeva' : 'Mute BolSeva'}>
+          <button type="button" onClick={voice.toggleMute} disabled={!voice.active} className="app-icon-control" title={voice.muted ? 'Unmute BolSeva' : 'Mute BolSeva'} aria-label={voice.muted ? 'Unmute BolSeva' : 'Mute BolSeva'}>
             {voice.muted ? <IconVolumeOff className="w-5 h-5 text-warm-gray" /> : <IconVolume className="w-5 h-5 text-primary-red" />}
           </button>
         </div>
         {!voice.active && <p className="text-center text-xs text-warm-gray">{voice.state === 'connecting' ? t.connecting : t.start}</p>}
       </footer>
+      )}
     </div>
   );
 };

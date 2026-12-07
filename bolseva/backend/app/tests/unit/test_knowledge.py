@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from app.agent import parsers
-from app.agent.policies.permissions import is_official, navigation_policy, subresource_allowed
-from app.agent.templates import en, render, ta
+from app.agent import guard as parsers
+from app.agent.guard import is_official, navigation_policy, subresource_allowed
+from app.agent.guard import EN_T as en, TA_T as ta, say as render
 from app.knowledge import _no_bools, lexicon
-from app.memory.privacy import Context, looks_sensitive, mask, protect, scrub, tokens_in
-from app.agent.language import detect_language
+from app.privacy import Context, looks_sensitive, mask, protect, scrub, tokens_in
+from app.agent.guard import detect_language
 
 APP = Path(__file__).resolve().parents[2]
 # -- no scenario code in app/ ------------------------------------------------------------
@@ -154,7 +154,7 @@ def test_approved_and_dev_hosts():
 
 
 def test_templates_parity_and_per_language_params():
-    assert set(en.T) == set(ta.T)
+    assert set(en) == set(ta)
     assert render("reuse_fact", "ta", **{"value": "Madurai", "value@ta": "மதுரை"}) \
         == "முன்னாடி மதுரை-ன்னு சொன்னீங்க. அதையே பயன்படுத்தட்டுமா?"
     assert render("reuse_fact", "en", **{"value": "Madurai", "value@ta": "x"}).startswith("Earlier you told me Madurai")

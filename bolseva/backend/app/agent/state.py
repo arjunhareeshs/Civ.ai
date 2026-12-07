@@ -1,10 +1,91 @@
+from __future__ import annotations
+
+# --- tools/registry.py ---
+"""Tool catalogue and shared result types. Every external effect goes through a registered tool."""
+
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+ErrorKind = Literal["locator", "timeout", "site_down", "blocked", "control", "unavailable",
+                    "quota", "bad_args", "other"]
+
+
+class ToolError(Exception):
+    def __init__(self, kind: ErrorKind, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+class NetworkSummary(BaseModel):
+    failed_requests: list[str] = Field(default_factory=list)
+    http_errors: list[str] = Field(default_factory=list)  # "500 https://..."
+    page_errors: list[str] = Field(default_factory=list)
+
+
+class ToolResult(BaseModel):
+    ok: bool
+    status: Literal["ok", "error", "unknown"] = "ok"
+    error: str | None = None
+    error_kind: ErrorKind | None = None
+    observation: Any = None  # BrowserObservation
+    network: NetworkSummary | None = None
+    verification_notes: list[str] = Field(default_factory=list)
+    artifact_ids: list[str] = Field(default_factory=list)
+    data: dict[str, Any] = Field(default_factory=dict)
+    replayed: bool = False
+
+
+@dataclass
+class ToolCall:
+    task_id: str
+    args: dict[str, Any]
+    secret_value: str | None = None
+
+
+Handler = Callable[[ToolCall], Awaitable[ToolResult]]
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    risk: Literal["low", "medium", "high"]
+    handler: Handler
+    capabilities: list[str] = field(default_factory=list)
+
+
+class ToolRegistry:
+    def __init__(self) -> None:
+        self._tools: dict[str, ToolSpec] = {}
+
+    def register(self, spec: ToolSpec) -> None:
+        if spec.name in self._tools:
+            raise ValueError(f"tool {spec.name} already registered")
+        self._tools[spec.name] = spec
+
+    def get(self, name: str) -> ToolSpec:
+        try:
+            return self._tools[name]
+        except KeyError:
+            raise ToolError("unavailable", f"no tool named {name}") from None
+
+    def names(self) -> list[str]:
+        return sorted(self._tools)
+
+    def by_capability(self, capability: str) -> list[ToolSpec]:
+        return [t for t in self._tools.values() if capability in t.capabilities]
+
+# --- agent/state.py ---
 """Typed task state (persisted) and graph state (one invocation).
 
 TaskState is small and JSON-serialisable; it is saved after every step. Big things
 (screenshots, full history, secrets) live outside it and are referenced by id.
 """
 
-from __future__ import annotations
 
 import operator
 import uuid
@@ -79,8 +160,10 @@ class Question(BaseModel):
     text_target: str | None = None
     choices: list[str] = Field(default_factory=list)
     digits_len: int | None = None
+    sensitive: bool = False
+    partial_digits: str = ""
     attempts: int = 0
-    purpose: Literal["slot", "readback", "resume", "budget", "consent", "generic"] = "slot"
+    purpose: Literal["slot", "readback", "resume", "budget", "consent", "reuse", "verify_complete", "generic"] = "slot"
     pending_memory: dict[str, str] | None = None  # for purpose=consent: {key, value}
     ask_kind: Literal["yes_no", "choice", "number", "free"] | None = None  # readback: how to re-ask on "no"
     # A number said in pieces ("98765 ... 43 ... 210"): the digits so far, kept in the vault.
@@ -125,6 +208,13 @@ class BrowserObservation(BaseModel):
     dialogs: list[str] = Field(default_factory=list)  # open modals / consent banners
     tables: list[list[list[str]]] = Field(default_factory=list)
     tabs: int = 1
+    scroll_y: int = 0
+    scroll_height: int = 0
+    viewport_height: int = 0
+    scroll_pct: int = 0
+    can_scroll_up: bool = False
+    can_scroll_down: bool = False
+    elements: list[str] = Field(default_factory=list)
     page_hash: str = ""
 
 
@@ -143,8 +233,11 @@ class Approval(BaseModel):
     approved: bool = False
 
 
+HandoffKind = Literal["otp", "captcha", "upload", "payment", "login", "face_auth", "takeover"]
+
+
 class Handoff(BaseModel):
-    kind: Literal["otp", "captcha", "upload", "payment", "login", "face_auth", "takeover"]
+    kind: HandoffKind
     reason_en: str = ""
     since: datetime = Field(default_factory=utcnow)
     page_hash: str = ""
@@ -158,6 +251,10 @@ class Progress(BaseModel):
     recent_proposal_hashes: list[str] = Field(default_factory=list)
     dont_know_count: int = 0
     repeat_question_count: int = 0
+    last_question_key: str = ""
+    asked_counts: dict[str, int] = Field(default_factory=dict)
+    repeat_user_count: int = 0
+    last_user_norm: str = ""
     locator_failures: int = 0
     denials: int = 0
     stt_failures: int = 0
@@ -266,11 +363,13 @@ class TaskState(BaseModel):
     sources: list[Source] = Field(default_factory=list)
     pending_approval: Approval | None = None
     pending_handoff: Handoff | None = None
-    control: Literal["agent", "user"] = "agent"
+    control: Literal["agent", "user"] = "user"
     progress: Progress = Field(default_factory=Progress)
     stuck: StuckState = Field(default_factory=StuckState)
     budgets: Budgets = Field(default_factory=Budgets)
     action_seq: int = 0
+    step_trace: list[dict[str, Any]] = Field(default_factory=list)
+    recent_agent_replies: list[str] = Field(default_factory=list)
     submitted: bool = False  # a high-risk action (submit/pay) has been executed
     reference_id: str | None = None
     last_error: str | None = None
@@ -350,3 +449,139 @@ class GraphState(TypedDict, total=False):
     secrets_in_turn: list[dict[str, str]]  # [{kind, ref, masked}] vaulted at ingest this turn
     switch: dict[str, Any] | None  # {"task_id": ...} or {"new_goal": "..."} for the session runtime
     memory: Any  # MemoryContext for the packet
+
+
+ReActRoute = Literal["reason", "act", "observe", "next", "finish", "end"]
+
+
+class ReActState(TypedDict, total=False):
+    """Per-turn state of the LangGraph ReAct loop in ``loop.py``.
+
+    intake -> (reason -> act -> observe)* -> finish. ``TaskState`` is the durable record
+    (saved by ``_finish``); everything else here is scratch for one turn and is never persisted,
+    so the graph runs without a checkpointer.
+    """
+
+    task: TaskState
+    event: Event
+    lang: Lang
+    safe_text: str  # user text after privacy protection
+    first_msg: str  # message fed to the first REASON step
+    mem_ctx: Any  # MemoryContext gathered once per turn
+    step_messages: list[Any]  # llm.Message trace of tool calls/results within this turn
+    assist: str | None  # one-shot steering hint for the next REASON step
+    last_tool_sig: tuple[str, str, str, str] | None  # duplicate-tool-call guard (back-to-back)
+    tool_sigs: list[tuple[str, str, str, str]]  # every tool call this turn (catches A->B->A loops)
+    step_idx: int  # ReAct iterations used this turn
+    max_steps: int  # per-turn cap, from Settings.agent_max_steps
+    plan: Any  # PlanOut chosen by REASON, executed by ACT
+    tool_result: Any  # ToolResult produced by ACT, inspected by OBSERVE
+    obs_before: Any  # BrowserObservation before ACT, for the CHANGES line
+    images: list[Any]  # llm.Image list the planner looks at on step `images_step`
+    images_step: int
+    visual_misses: int  # element-not-found failures this turn (2 -> automatic screenshot)
+    auto_shot: bool  # an automatic screenshot was already taken this turn
+    completeness_checked: bool  # the completeness gate already sent the planner back once
+    replies: Annotated[list[Reply], operator.add]  # nodes append; reducer concatenates
+    route: ReActRoute  # where the last node wants to go next
+    result: Any  # TurnResult once the turn is finished
+
+# --- agent/state_machine.py ---
+"""Optimistic stage transition table. Keeps terminal boundaries while letting the agent act directly."""
+
+
+
+S = Stage
+
+_ACTIVE_STAGES = frozenset({
+    S.UNDERSTAND_REQUEST,
+    S.IDENTIFY_TYPE,
+    S.CHECK_ELIGIBILITY,
+    S.COLLECT_INFORMATION,
+    S.RESEARCH,
+    S.BROWSER_STEP,
+    S.AWAITING_USER_INPUT,
+    S.AWAITING_CONFIRMATION,
+    S.VERIFY_COMPLETION,
+})
+
+TRANSITIONS: dict[Stage, frozenset[Stage]] = {
+    S.UNDERSTAND_REQUEST: _ACTIVE_STAGES | {S.COMPLETED},
+    S.IDENTIFY_TYPE: _ACTIVE_STAGES | {S.COMPLETED},
+    S.CHECK_ELIGIBILITY: _ACTIVE_STAGES | {S.COMPLETED},
+    S.COLLECT_INFORMATION: _ACTIVE_STAGES | {S.COMPLETED},
+    S.RESEARCH: _ACTIVE_STAGES | {S.COMPLETED},
+    S.BROWSER_STEP: _ACTIVE_STAGES | {S.COMPLETED},
+    S.AWAITING_USER_INPUT: _ACTIVE_STAGES | {S.COMPLETED},
+    S.AWAITING_CONFIRMATION: _ACTIVE_STAGES | {S.COMPLETED},
+    S.VERIFY_COMPLETION: frozenset({S.COMPLETED, S.BROWSER_STEP, S.COLLECT_INFORMATION, S.RESEARCH, S.AWAITING_USER_INPUT}),
+    S.COMPLETED: frozenset(),
+    S.NEEDS_HUMAN_VISIT: frozenset({S.COLLECT_INFORMATION, S.RESEARCH, S.BROWSER_STEP}),
+}
+
+# Any live stage may escalate to a human visit.
+_TERMINAL = {S.COMPLETED, S.NEEDS_HUMAN_VISIT}
+
+
+def can_transition(src: Stage, dst: Stage) -> bool:
+    if src == dst:
+        return True
+    if dst == S.NEEDS_HUMAN_VISIT and src not in _TERMINAL:
+        return True
+    return dst in TRANSITIONS[src]
+
+
+def allowed_next(src: Stage) -> list[str]:
+    nxt = set(TRANSITIONS[src])
+    if src not in _TERMINAL:
+        nxt.add(S.NEEDS_HUMAN_VISIT)
+    return sorted(s.value for s in nxt)
+
+# --- agent/events.py ---
+"""In-process event bus: progress, replies, form card, approvals, handoffs, browser state.
+
+The UI / voice layer subscribes per session (or per task) over a WebSocket. Publishing never
+blocks the agent: slow subscribers drop old events.
+"""
+
+
+import asyncio
+import contextlib
+from collections import defaultdict
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+
+class AgentEvent(BaseModel):
+    type: str  # reply | progress | form_card | approval | handoff | browser | status | research
+    task_id: str | None = None
+    session_id: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+    at: str = Field(default_factory=lambda: utcnow().isoformat())
+
+
+class EventBus:
+    def __init__(self, queue_size: int = 200):
+        self._subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
+        self._size = queue_size
+        self.history: list[AgentEvent] = []  # bounded; useful for tests and late subscribers
+
+    def publish(self, ev: AgentEvent) -> None:
+        self.history = (self.history + [ev])[-500:]
+        for key in {f"session:{ev.session_id}", f"task:{ev.task_id}", "*"}:
+            for q in list(self._subs.get(key, ())):
+                if q.full():
+                    with contextlib.suppress(asyncio.QueueEmpty):
+                        q.get_nowait()
+                q.put_nowait(ev)
+
+    @contextlib.contextmanager
+    def subscribe(self, key: str):
+        q: asyncio.Queue = asyncio.Queue(self._size)
+        self._subs[key].add(q)
+        try:
+            yield q
+        finally:
+            self._subs[key].discard(q)

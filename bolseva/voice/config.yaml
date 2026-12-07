@@ -5,7 +5,7 @@ livekit:
   agent_name: bolseva-voice          # explicit dispatch: the backend sends the agent into each room it
                                      # creates (POST /api/voice/sessions); must match backend AGENT_NAME
   close_on_disconnect: true          # end the call when the caller leaves
-  user_away_timeout_s: 15            # silence (both sides) before a gentle "I'm listening"
+  user_away_timeout_s: 35            # silence before gentle listening prompt (suppressed on active screen steps)
   idle_processes: 2                  # pre-warmed job processes, each with Silero loaded
   init_timeout_s: 30                 # time a new process may take to load Silero (slow on a busy machine)
   load_threshold: 0.85               # CPU load above which this worker takes no new calls (start mode)
@@ -19,19 +19,19 @@ audio:
   pre_connect_audio: true            # keep speech captured while the agent is still joining
 
 vad:                                 # silero.VAD.load(...): speech start/end timing for every turn
-  activation_threshold: 0.5          # speech probability to count as speech
+  activation_threshold: 0.55         # speech probability to count as speech (ignore soft room noise)
   deactivation_threshold: 0.35       # hysteresis: a dip below this ends speech (no flapping on soft syllables)
-  min_speech_duration: 0.05          # s of speech before "user started speaking" (fast barge-in)
-  min_silence_duration: 0.4          # s of silence before end-of-speech
-  prefix_padding_duration: 0.3       # audio kept before the speech start, so first syllables reach STT
+  min_speech_duration: 0.14          # s of speech before "user started speaking" (filter micro-clicks/noise)
+  min_silence_duration: 0.65         # allow brief mid-sentence pauses without cutting off the speaker
+  prefix_padding_duration: 0.2       # audio kept before the speech start, so first syllables reach STT
   sample_rate: 16000
 
 turn_handling:
   turn_detection: vad                # end of turn from Silero; Sarvam has no turn-detector model for Tamil
   endpointing:
     mode: fixed
-    min_delay: 0.3                   # wait at least this after end-of-speech before replying
-    max_delay: 2.5                   # elderly speakers pause mid-sentence; don't cut them off
+    min_delay: 0.45                  # give the speaker a brief pause before finalizing the turn
+    max_delay: 2.0                   # balanced pause cap without multi-second dead air
   interruption:
     enabled: true                    # barge-in: user speech stops the agent's audio
     mode: vad
@@ -53,6 +53,7 @@ languages:
   switch_max_words: 6
   switch_phrases:
     ta-IN: ["tamil la pesu", "tamil le pesu", "speak tamil", "speak in tamil", "reply in tamil",
+            "tanglish la pesu", "speak tanglish", "speak in tanglish", "reply in tanglish",
             "தமிழ்ல பேசு", "தமிழில் பேசு", "தமிழ்ல பேசுங்க"]
     en-IN: ["speak english", "speak in english", "reply in english", "english la pesu",
             "இங்கிலீஷ்ல பேசு", "ஆங்கிலத்தில் பேசு"]
@@ -62,25 +63,25 @@ stt:
     model: saaras:v4
     language: unknown                # detect per utterance: Tamil, English, Tanglish
     mode: transcribe
-    high_vad_sensitivity: true
+    high_vad_sensitivity: false
   fallback:                          # sarvam.STTRealtime if the primary stream fails
     enabled: true
     language: en-IN
     stream_type: fast
-  attempt_timeout_s: 8
+  attempt_timeout_s: 5
 
 llm:                                 # brain = sarvam only (bolseva mode never calls it)
   model: sarvam-105b
   fallback_model: sarvam-105b-conversations
   temperature: 0.4
   max_tokens: 220
-  attempt_timeout_s: 6
+  attempt_timeout_s: 5
 
 tts:                                 # sarvam.TTS, streaming
   model: bulbul:v3
-  pace: 0.9                          # slightly slower for elderly listeners
+  pace: 1.0                          # natural responsive pace
   temperature: 0.6
-  min_buffer_size: 30                # chars before the first synthesis request (lower = earlier audio)
+  min_buffer_size: 30                # plugin minimum (30..200) for fastest first audio chunk
   max_chunk_length: 150
   speakers:                          # male voice; bulbul:v3 voices speak both languages
     ta-IN: shubh

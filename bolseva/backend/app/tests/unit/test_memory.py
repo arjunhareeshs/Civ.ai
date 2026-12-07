@@ -9,9 +9,9 @@ from cryptography.fernet import Fernet
 from app.agent.state import (Citation, Fact, InfoItem, Procedure, ProcedureStep, Source, Status,
                              TaskState, Turn)
 from app.tests.db import open_test_store
-from app.memory import MemoryHub
-from app.memory.retrieval import gather
-from app.memory.working_packet import UNTRUSTED_CLOSE, build_packet
+from app.memory_store import MemoryHub
+from app.memory_store import gather
+from app.memory_store import UNTRUSTED_CLOSE, build_packet
 
 
 @pytest_asyncio.fixture
@@ -28,7 +28,7 @@ async def hub(tmp_path):
 async def test_sessions_and_conversation(hub):
     s = await hub.sessions.start("u1", "app", "ta")
     assert s.open and s.lang == "ta"
-    from app.memory.privacy import protect
+    from app.privacy import protect
     safe = protect("my number is 1234 5678 9012").text  # ingest protects before anything is stored
     await hub.conversation.add(role="user", text_en=safe, text_original=None,
                                lang="en", session_id=s.session_id, task_id="t1")
@@ -120,8 +120,8 @@ async def test_migrations_upgrade_a_legacy_database(tmp_path):
     """A database made before migrations (v0, absolute artifact paths) upgrades in place."""
     import aiosqlite
 
-    from app.database import migrations
-    from app.database.connection import Database
+    from app.store import migrations
+    from app.store import Database
 
     path = tmp_path / "legacy.sqlite"
     async with aiosqlite.connect(path) as db:
@@ -190,8 +190,8 @@ async def test_task_memory_and_retrieval(hub):
 
 
 def test_packet_has_procedure_profile_tasks_and_stays_capped():
-    from app.memory.retrieval import MemoryContext
-    from app.memory.task_memory import TaskLine
+    from app.memory_store import MemoryContext
+    from app.memory_store import TaskLine
 
     t = TaskState(user_id="u", goal_en="pension")
     t.procedure = _proc()
@@ -206,7 +206,10 @@ def test_packet_has_procedure_profile_tasks_and_stays_capped():
                                                             "TKN-1", None)], "asked about pension")
     p = build_packet(t, 3500, {"turns": 9}, memory=mem)
     assert p.tokens <= 3500
-    for section in ("## PROCEDURE", "needs: aadhaar_number", "## USER_PROFILE", "## OTHER_TASKS", "## TOOLS"):
+    for section in ("## PROCEDURE", "needs: aadhaar_number", "## USER_PROFILE", "## OTHER_TASKS"):
         assert section in p.text
+    # stable sections lead, so consecutive calls share a cacheable prefix
+    assert p.text.startswith("## PROCEDURE")
+    assert p.text.index("## USER_PROFILE") < p.text.index("## TASK") < p.text.index("## PAGE")
     assert "********9012" in p.text and "secret://" not in p.text.replace("(secret: use fact=", "")
     assert p.text.count(UNTRUSTED_CLOSE) == p.text.count("<<UNTRUSTED_DATA")

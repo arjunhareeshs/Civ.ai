@@ -19,25 +19,19 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
-from app.agent import parsers
-from app.agent.deps import AgentConfig, AgentDeps
-from app.agent.executor.scheduler import LoopCaps
-from app.agent.policies.engine import Limits
-from app.agent.proposals import DecisionOut, DigestOut, ReplyText, SlotUpdate, Understanding
-from app.agent.runtime import AgentRuntime
-from app.agent.session import SessionRuntime
-from app.agent.state import Procedure
-from app.database.repositories import Store
+from app.agent import guard as parsers
+from app.agent.guard import Limits
+from app.agent.loop import AgentDeps, AgentRuntime, PlanOut
+from app.agent.session import SessionRuntime, TaskWorker
+from app.agent.state import EventBus, Procedure
+from app.browser import FakeBrowserService
+from app.config import Settings
+from app.llm import LLMError, ResponseCache
+from app.memory_store import MemoryHub
+from app.search import CreditGuard, FakeSearchProvider, SearchService
+from app.store import SqliteStore as Store
 from app.tests.db import open_test_store
-from app.llm.cache import ResponseCache
-from app.llm.types import LLMError
-from app.memory import MemoryHub
-from app.tools.browser.fake import FakeBrowserService
-from app.tools.http.site_spec import SiteSpec
-from app.tools.web_search import SearchService
-from app.tools.web_search.credits import CreditGuard
-from app.tools.web_search.fake import FakeSearchProvider
-from app.workers.task_worker import TaskWorker
+from app.tests.site_spec import SiteSpec
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "services"
 
@@ -148,51 +142,34 @@ class Packet:
         return users[-1] if users else ""
 
 
-def default_understand(payload: dict) -> Understanding:
-    """What a good model would return, computed with the deterministic parsers."""
-    text = payload["utterance"]
-    q = payload.get("current_question") or {}
-    und = Understanding(text_en=text, confidence=0.95)
-    if parsers.is_dont_know(text):
-        und.answer_kind = "dont_know"
-        return und
-    if parsers.clear_yes(text):
-        und.answer_kind = "yes"
-    elif parsers.clear_no(text):
-        und.answer_kind = "no"
-    digits = parsers.extract_digits(text)
-    slot, kind = q.get("slot"), q.get("kind")
-    if slot and q.get("purpose") == "slot":
-        if kind == "number" and digits:
-            und.slot_updates.append(SlotUpdate(slot=slot, value=digits))
-        elif kind == "choice":
-            for c in q.get("choices") or []:
-                if c.lower() in text.lower():
-                    und.slot_updates.append(SlotUpdate(slot=slot, value=c))
-    if parsers.is_emergency(text):
-        und.emergency = True
-    for district in ("Chennai", "Madurai", "Coimbatore", "Salem"):  # a model would know places
-        if district.lower() in text.lower():
-            und.region = district
-    return und
-
-
-# ---------------------------------------------------------------------------- generic planner
-
-Policy = Callable[[Packet], DecisionOut]
+Policy = Callable[[Packet], PlanOut]
 
 
 def _stage(p: Packet, want: str) -> str | None:
     return want if p.stage != want and want in p.allowed else None
 
 
-def ask(slot, kind, text, say_ta=None, **kw) -> DecisionOut:
-    return DecisionOut(kind="ask_user", slot=slot, question_kind=kind, text_en=text, say_en=text,
-                       say_target=say_ta, **kw)
+def ask(slot, kind, text, say_ta=None, **kw) -> PlanOut:
+    return PlanOut(
+        action="ask",
+        ask_slot=slot,
+        ask_digits=kw.get("digits_len"),
+        ask_choices=kw.get("choices") or [],
+        ask_secret=kw.get("sensitive", False),
+        reply_en=text,
+        reply_ta=say_ta or text,
+        next_stage=kw.get("next_stage"),
+    )
 
 
-def browser(tool, say="Working on it.", **kw) -> DecisionOut:
-    return DecisionOut(kind="browser", tool=tool, say_en=say, **kw)
+def browser(tool, say="Working on it.", **kw) -> PlanOut:
+    action_map = {"navigate": "navigate", "read": "read", "write": "fill", "touch": "click", "scroll": "scroll", "back": "back", "press": "press"}
+    act = action_map.get(tool, tool)
+    if tool == "touch" and kw.get("touch_action") == "select":
+        act = "select"
+    target = kw.get("url") or kw.get("target_value") or kw.get("direction") or ""
+    value = kw.get("fact") or kw.get("option") or kw.get("value") or ""
+    return PlanOut(action=act, target=target, value=value, reply_en=say, reply_ta=say, next_stage=kw.get("next_stage"))
 
 
 def generic_planner(fixtures: dict[str, dict]) -> Policy:
@@ -203,52 +180,42 @@ def generic_planner(fixtures: dict[str, dict]) -> Policy:
                 return fx
         return None
 
-    def policy(p: Packet) -> DecisionOut:
+    def policy(p: Packet) -> PlanOut:
         if p.value("status") == "done":
             ref = p.value("reference_id")
-            return DecisionOut(kind="respond", say_en=f"It is registered{' as ' + ref if ref else ''}.",
-                               say_target="பதிவாயிடுச்சு.")
-        for tid, status, goal, ref in p.other_tasks:  # the user asks about another task
+            return PlanOut(action="answer", reply_en=f"It is registered{' as ' + ref if ref else ''}.",
+                           reply_ta="பதிவாயிடுச்சு.")
+        for tid, status, goal, ref in p.other_tasks:
             if ref and ("status" in p.last_user.lower() or ref.lower() in p.last_user.lower()):
-                return DecisionOut(kind="switch_task", task_id=tid, say_en="Let me check that one.")
+                return PlanOut(action="switch_task", target=tid, reply_en="Let me check that one.", reply_ta="அதை பார்க்கிறேன்.")
         flags = [f for f in p.flags if f in ("otp", "captcha", "payment", "login", "face_auth", "upload")]
         if flags:
-            return DecisionOut(kind="handoff", handoff_kind=flags[0], say_en="Please do this step yourself.")
-        if "simpler words" in p.assist:
-            n = next((n for n in p.needs if n.status != "confirmed"), None)
-            if n:
-                return ask(n.slot, n.kind, f"It is on your documents. What is your {n.label}?",
-                           digits_len=n.digits, choices=n.choices)
-        if "yes/no" in p.assist:
-            return ask("has_documents", "yes_no", "Do you have your documents with you?")
-
+            return PlanOut(action="handoff", handoff_kind=flags[0], reply_en="Please do this step yourself.",
+                           reply_ta="இதை நீங்களே பண்ணுங்க.")
         if not p.has_procedure:
-            goal = p.value("goal_en") + " " + p.value("goal_original")
+            goal = (p.value("goal") + " " + p.value("goal_en") + " " + p.value("goal_original") + " " + p.last_user).strip()
             fx = service_for(goal)
             if fx is None:
                 return ask("service", "free", "What do you need help with?", "உங்களுக்கு என்ன உதவி வேணும்?")
-            region = p.value("region")
-            return DecisionOut(kind="research", service=fx["procedure"]["service"],
-                               region=None if region.startswith("(") else region,
-                               say_en="Let me check the official process.",
-                               next_stage=_stage(p, "research_official_process"))
+            return PlanOut(action="search", target=fx["procedure"]["service"], service=fx["procedure"]["service"],
+                           reply_en="Let me check the official process.",
+                           reply_ta="அதிகாரப்பூர்வ வழிமுறையை பார்க்கிறேன்.",
+                           next_stage=_stage(p, "research_official_process"))
 
         for n in p.needs:
             if n.status != "confirmed":
-                return ask(n.slot, n.kind, f"Please tell me {n.label}.", f"{n.label} சொல்லுங்க.",
+                return ask(n.slot, n.kind, f"Please tell me {n.label}.", f"உங்க {n.label} சொல்லுங்க.",
                            digits_len=n.digits, choices=n.choices, next_stage=_stage(p, "collect_information"))
 
         if p.reference and p.value("submitted_already") == "True":
-            return DecisionOut(kind="complete", reference_id=p.reference, say_en="All done.",
-                               say_target="எல்லாம் முடிஞ்சது.")
+            return PlanOut(action="complete", value=p.reference, reply_en="All done.", reply_ta="எல்லாம் முடிஞ்சது.")
         if p.url in ("", "(no page open)") or not p.url:
             return browser("navigate", url=p.value("official_url"), next_stage=_stage(p, "guided_browser_step"))
         fields = p.fields
         if not fields:
             for q in p.step_quotes:
                 if q in p.links:
-                    return browser("touch", target_kind="role", target_role="link", target_value=q,
-                                   touch_action="click", expect_url_change=True)
+                    return browser("touch", target_value=q)
             return browser("read")
         for label, value in fields.items():
             if value:
@@ -257,21 +224,18 @@ def generic_planner(fixtures: dict[str, dict]) -> Policy:
             if need is None:
                 return ask(parsers.slugify(label), "free", f"What should I enter for {label}?")
             if need.choices:
-                return browser("touch", target_kind="label", target_value=label, touch_action="select", fact=need.slot)
-            return browser("write", target_kind="label", target_value=label, fact=need.slot)
-        return browser("touch", target_kind="role", target_role="button", target_value=p.buttons[0],
-                       touch_action="click", say="I'll submit it now.")
+                return browser("touch", target_value=label, touch_action="select", fact=need.slot)
+            return browser("write", target_value=label, fact=need.slot)
+        return browser("touch", target_value=p.buttons[0], say="I'll submit it now.")
 
     return policy
 
 
 class FakeLLM:
     def __init__(self, policy: Policy, fixtures: dict[str, dict] | None = None,
-                 understand: Callable[[dict], Understanding] = default_understand,
                  fail_on: set[str] | None = None, tamil_rewrite: str = "சரி, நான் பார்க்கிறேன்."):
         self.policy = policy
         self.fixtures = fixtures or {}
-        self.understand = understand
         self.fail_on = fail_on or set()
         self.tamil_rewrite = tamil_rewrite
         self.calls: list[str] = []
@@ -283,18 +247,14 @@ class FakeLLM:
         self.prompts.append(text)
         if schema.__name__ in self.fail_on:
             raise LLMError(f"{schema.__name__} unavailable (test)")
-        if schema is Understanding:
-            return self.understand(json.loads(text))
-        if schema is DecisionOut:
+        if schema is PlanOut:
             return self.policy(Packet(text))
-        if schema is DigestOut:
+        if schema.__name__ == "DigestOut":
             data = json.loads(text)
             for fx in self.fixtures.values():
                 if fx["procedure"]["service"] == data["service"]:
-                    return DigestOut(procedure=Procedure.model_validate(fx["procedure"]))
+                    return schema(procedure=Procedure.model_validate(fx["procedure"]))
             raise LLMError("no digest fixture")
-        if schema is ReplyText:
-            return ReplyText(text=self.tamil_rewrite)
         raise AssertionError(f"unexpected schema {schema}")
 
 
@@ -323,7 +283,7 @@ class Env:
     worker: TaskWorker = field(init=False)
 
     def __post_init__(self):
-        self.worker = TaskWorker(self.runtime, recover_after_s=0)
+        self.worker = TaskWorker(self.runtime)
 
     def submissions(self, fixture: str) -> list[dict]:
         return self.browser.submissions.get(self.fixtures[fixture]["site"]["host"], [])
@@ -348,10 +308,10 @@ async def make_env(tmp: Path, policy: Policy | None = None, *, llm: FakeLLM | No
     llm = llm or FakeLLM(policy or generic_planner(fixtures), fixtures)
     if llm.fixtures == {}:
         llm.fixtures = fixtures
-    config = AgentConfig(caps=cfg.pop("caps", LoopCaps(max_inner_steps=12, max_wall_s=60)),
-                         limits=cfg.pop("limits", Limits()), **cfg)
+    dev_hosts = cfg.pop("dev_hosts", [])
+    settings = Settings(llm_provider="mock", search_provider="fake", browser_mode="fake",
+                        data_dir=tmp, agent_dev_hosts=",".join(dev_hosts) if isinstance(dev_hosts, list) else str(dev_hosts))
     deps = AgentDeps(llm=llm, store=store, memory=MemoryHub.build(store, key, tmp / "artifacts"), browser=browser,
-                     search=search, config=config, clock=clock)
-    deps.dispatcher.delay = 0.0
+                     search=search, events=EventBus(), settings=settings)
     rt = AgentRuntime(deps)
     return Env(rt, SessionRuntime(rt), deps, llm, browser, provider, clock, store, fixtures)

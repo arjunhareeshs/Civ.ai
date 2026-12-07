@@ -75,14 +75,14 @@ cd bolseva/voice && .venv\Scripts\python agent.py start
 cd bolseva/frontend && npm install && npm run dev     # http://127.0.0.1:5173
 ```
 On a busy laptop the voice worker may refuse calls (CPU gate); start it with
-`VOICE_LOAD_THRESHOLD=0.999` for local testing.
+`VOICE_LOAD_THRESHOLD=0.999` for local testing. PowerShell: `$env:VOICE_LOAD_THRESHOLD="0.999"` (not `set`).
 
 ## Test
 
 ```bash
 cd bolseva/backend && uv run pytest -q                 # about 160 tests, offline (no credits)
 cd bolseva/voice && .venv\Scripts\python -m pytest -q  # offline + live Sarvam (+ e2e when services run)
-set PYTHONUTF8=1 && .venv\Scripts\python -m pytest -s tests/test_app_flow_e2e.py   # full web-app voice flow
+$env:PYTHONUTF8="1"; .venv\Scripts\python -m pytest -s tests/test_app_flow_e2e.py   # full web-app voice flow (PowerShell)
 ```
 
 ### Manual check in the browser

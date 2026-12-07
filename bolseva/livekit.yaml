@@ -5,8 +5,8 @@ log_level: info
 
 rtc:
   tcp_port: 7881           # ICE over TCP when UDP is blocked
-  port_range_start: 50000  # WebRTC media (UDP); must match the ports published in docker-compose.yml
-  port_range_end: 50100
+  port_range_start: 51000  # WebRTC media (UDP); must match docker-compose.yml. Not 50000: Windows reserves part of it
+  port_range_end: 51100
   use_external_ip: false   # the advertised IP comes from --node-ip (LIVEKIT_NODE_IP in .env)
 
 keys:

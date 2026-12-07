@@ -5,11 +5,11 @@ import json
 import pytest
 from pydantic import BaseModel
 
-from app.llm.cache import ResponseCache
-from app.llm.client import LLMClient
-from app.llm.providers import MockProvider
-from app.llm.rate_limiter import Limits, UsageGuard
-from app.llm.types import (
+from app.llm import ResponseCache
+from app.llm import LLMClient
+from app.llm import MockProvider
+from app.llm import Limits, UsageGuard
+from app.llm import (
     BudgetExceededError,
     InvalidRequestError,
     RateLimitError,
@@ -144,8 +144,8 @@ async def test_circuit_breaker_skips_a_failing_model(tmp_path):
 
 async def test_falls_back_to_another_provider_when_gemini_is_overloaded(tmp_path):
     """Gemini 503s twice (circuit opens) -> the same call is answered by the sarvam: fallback."""
-    from app.llm.providers import RoutedProvider
-    from app.llm.types import TransientError
+    from app.llm import RoutedProvider
+    from app.llm import TransientError
 
     gemini = MockProvider([TransientError("503"), TransientError("503"), TransientError("503"), TransientError("503")])
     sarvam = MockProvider(["வணக்கம் from sarvam"])
@@ -161,8 +161,8 @@ async def test_falls_back_to_another_provider_when_gemini_is_overloaded(tmp_path
 
 
 async def test_unknown_model_is_benched_not_retried_every_call(tmp_path):
-    from app.llm.providers import RoutedProvider
-    from app.llm.types import InvalidRequestError
+    from app.llm import RoutedProvider
+    from app.llm import InvalidRequestError
 
     gemini = MockProvider([InvalidRequestError("no such model", status=404)])
     sarvam = MockProvider(["one", "two"])
@@ -177,7 +177,7 @@ async def test_unknown_model_is_benched_not_retried_every_call(tmp_path):
 
 async def test_waits_for_a_per_minute_limit_instead_of_failing(tmp_path):
     """Every model at its per-minute cap: wait for the first to free up (once), then answer."""
-    from app.llm.types import BudgetExceededError
+    from app.llm import BudgetExceededError
 
     class BusyOnce(UsageGuard):
         refused = 0
@@ -196,3 +196,33 @@ async def test_waits_for_a_per_minute_limit_instead_of_failing(tmp_path):
                               ResponseCache(tmp_path / "c2.sqlite", 60, enabled=False),
                               fast_model="fast", smart_model="smart")
     assert "".join([c async for c in stream_client.stream("hi")]) == "streamed"
+
+
+async def test_native_tool_step_and_cache_disabled_by_default(tmp_path):
+    from app.agent.loop import AGENT_TOOLS, PlanOut
+    from app.llm import LLMResponse, Message
+
+    class ToolProvider:
+        name = "custom"
+        calls = 0
+        seen_tools = None
+
+        async def generate(self, req, model):
+            self.calls += 1
+            self.seen_tools = req.tools
+            return LLMResponse(
+                text='{"action":"search","target":"tn pension portal","reply_en":"Searching.","reply_ta":"தேடுகிறேன்."}',
+                model=model,
+                tool_calls=[{"name": "search", "args": {"target": "tn pension portal"}}],
+            )
+
+    tp = ToolProvider()
+    limits = {FAST: Limits(60, 100), SMART: Limits(60, 100)}
+    client = LLMClient(tp, UsageGuard(tmp_path / "u3.json", limits),
+                       ResponseCache(tmp_path / "c3.sqlite", 60, enabled=True),
+                       fast_model=FAST, smart_model=SMART)
+    out1 = await client.generate_tool_step([Message("user", "pension")], AGENT_TOOLS, PlanOut)
+    out2 = await client.generate_tool_step([Message("user", "pension")], AGENT_TOOLS, PlanOut)
+    assert out1.action == "search" and out2.target == "tn pension portal"
+    assert tp.calls == 2  # never replays cached decisions between turns/sessions
+    assert tp.seen_tools and any(t["name"] == "search" for t in tp.seen_tools)

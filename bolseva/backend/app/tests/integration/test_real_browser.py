@@ -12,13 +12,13 @@ import copy
 import pytest
 
 from app.agent.state import Status
-from app.tools.browser.errors import BrowserError
-from app.tools.browser.live import LiveView
-from app.tools.browser.schemas import Navigate, Read, Target, Touch, Write
-from app.tools.browser.service import PlaywrightBrowserService
-from app.tools.browser.session_manager import BrowserSessionManager
-from app.tools.http.mock_site import MockSite
-from app.tools.http.site_spec import SiteSpec
+from app.browser import BrowserError
+from app.live_view import LiveView
+from app.browser import Navigate, Read, Target, Touch, Write
+from app.browser import PlaywrightBrowserService
+from app.browser import BrowserSessionManager
+from app.tests.mock_site import MockSite
+from app.tests.site_spec import SiteSpec
 
 from ..agent.fakes import FakeLLM, generic_planner, load_fixtures, make_env
 
@@ -116,19 +116,18 @@ async def test_live_view_frames_and_control_lock(tmp_path):
             async with view.subscribe() as q:
                 frame = await asyncio.wait_for(q.get(), 10)
             assert frame[:2] == b"\xff\xd8"  # JPEG
-            with pytest.raises(PermissionError):
-                await view.user_input({"type": "text", "text": "123456"})  # agent holds control
-            await svc.set_control("t1", "user")
-            with pytest.raises(BrowserError) as e:
-                await svc.execute("t1", Read(), None)  # agent is locked out now
-            assert e.value.kind == "control"
+            assert view.control == "user"  # co-pilot default: human has primary control
             await manager.peek("t1").page.get_by_label("Applicant name").click()
             await view.user_input({"type": "text", "text": "Lakshmi"})
+            # Right-click also works cleanly without handover lockouts
+            rc = await view.user_input({"type": "click", "x": 0.1, "y": 0.1, "button": "right"})
+            assert rc["ack"] == "click" and rc["button"] == "right"
+            # AI can seamlessly act under lock without raising BrowserError("control") and leaves user in co-pilot
+            obs_res = await svc.execute("t1", Read(), None)
+            assert obs_res.observation.fields[0].value == "Lakshmi"
+            assert view.control == "user"
             with pytest.raises(ValueError):
                 await view.user_input({"type": "key", "key": "Control+A"})
-            await svc.set_control("t1", "agent")
-            obs = await svc.observe("t1")
-            assert obs.fields[0].value == "Lakshmi"
             await view.stop()
         finally:
             await manager.shutdown()

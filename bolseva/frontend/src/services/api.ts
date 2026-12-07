@@ -37,6 +37,7 @@ export interface SendMessageResponse {
   reference_id?: string | null;
   pending_approval?: PendingApproval | null;
   handoff?: string | null;
+  browser?: { task_id: string; url: string; title: string } | null;
   replies: Reply[];
 }
 
@@ -121,13 +122,17 @@ export interface Health {
 export const api = {
   health: () => call<Health>('/health'),
 
-  startSession: (userId: string, lang: SupportedLanguage) =>
-    call<SessionStartResponse>('/sessions', json({ user_id: userId, lang, channel: 'app' })),
+  /** resume=false: a new conversation that does not offer to continue the last open task. */
+  startSession: (userId: string, lang: SupportedLanguage, resume = true) =>
+    call<SessionStartResponse>('/sessions', json({ user_id: userId, lang, channel: 'app', resume })),
 
   sendMessage: (sessionId: string, text: string) =>
     call<SendMessageResponse>(`/sessions/${sessionId}/messages`, json({ text })),
 
   endSession: (sessionId: string) => call<{ summary: string }>(`/sessions/${sessionId}/end`, { method: 'POST' }),
+
+  setLanguage: (sessionId: string, lang: SupportedLanguage) =>
+    call<{ session_id: string; lang: string }>(`/sessions/${sessionId}/language`, json({ lang })),
 
   approve: (taskId: string, approvalId: string, approved: boolean) =>
     call<{ status: string; replies: Reply[] }>(`/tasks/${taskId}/approval`, json({ approval_id: approvalId, approved })),

@@ -1,21 +1,29 @@
-"""SessionRuntime: the complete user session around the task runtime.
-
-  start   -> greet, or offer to resume the user's latest open task
-  say     -> route the utterance to the active task (or a new one); follow task switches
-  approve / take_control / return_control -> UI actions for live mode
-  end     -> save a session summary; make sure open tasks have a reminder
-"""
+"""SessionRuntime, TaskWorker, and App wiring."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+import contextlib
+import logging
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
-from ..memory.artifacts import ArtifactRef
-from ..memory.session_memory import Session
-from ..memory.task_memory import OPEN
-from .runtime import AgentRuntime, TurnResult
-from .state import Event, OutMessage, Question, Reply, Status
-from .templates import render
+from ..browser import BrowserSessionManager, PlaywrightBrowserService
+from ..config import Settings
+from ..llm import LLMClient, ResponseCache, build_llm
+from ..memory_store import OPEN, ArtifactRef, MemoryHub, Session
+from ..privacy import load_or_create_key
+from ..search import CreditGuard, SearchService, TavilyProvider
+from ..store import open_store
+from .guard import say
+from .loop import AgentDeps, AgentRuntime, TurnResult
+from .state import AgentEvent, Event, EventBus, Handoff, OutMessage, Question, Reply, Stage, Status
+
+log = logging.getLogger("bolseva.session")
 
 
 @dataclass
@@ -29,7 +37,7 @@ class SessionStart:
 class UploadResult:
     artifact: ArtifactRef
     task_id: str | None
-    turn: TurnResult | None  # set when the upload completed an upload step in the browser
+    turn: TurnResult | None
 
 
 class SessionRuntime:
@@ -38,26 +46,37 @@ class SessionRuntime:
         self.deps = runtime.deps
         self.mem = runtime.deps.memory
 
-    async def start(self, user_id: str, channel: str = "app", lang: str | None = None) -> SessionStart:
+    async def start(self, user_id: str, channel: str = "app", lang: str | None = None,
+                    resume: bool = True) -> SessionStart:
         users = await self.mem.users.all(user_id)
         lang = lang or users.get("language") or "en"
         session = await self.mem.sessions.start(user_id, channel, lang)
-        open_tasks = await self.mem.tasks.open(user_id)
-        if open_tasks:
-            t = open_tasks[0]
-            await self.mem.sessions.set_active(session.session_id, t.task_id)
+        open_tasks = await self.mem.tasks.open(user_id) if resume else []
+        for t in open_tasks:
             task = await self.deps.store.get_task(t.task_id)
+            if task is None:
+                continue
+            has_progress = bool(
+                task.service
+                or task.facts
+                or task.observation is not None
+                or task.stage != Stage.UNDERSTAND_REQUEST
+                or task.budgets.browser_actions > 0
+            )
+            if not has_progress:
+                continue
+            await self.mem.sessions.set_active(session.session_id, t.task_id)
             task.session_id = session.session_id
             task.current_question = Question(kind="yes_no", purpose="resume", text_en="Shall we continue?")
             await self.deps.store.save_task(task)
-            goal = t.goal_original if lang == "ta" else t.goal
-            text = render("resume", lang, goal=goal[:80])
-            reply = Reply(text=text, text_en=render("resume", "en", goal=t.goal[:80]), lang=lang, kind="question",
-                          template="resume", choices=["Yes", "No"])
+            goal = _topic_label(task, t, lang)
+            text = say("resume", lang, goal=goal[:80])
+            reply = Reply(text=text, text_en=say("resume", "en", goal=_topic_label(task, t, "en")[:80]),
+                          lang=lang, kind="question", template="resume", choices=["Yes", "No"])
             await self.mem.conversation.add(role="agent", text_en=reply.text_en, text_original=text, lang=lang,
                                             session_id=session.session_id, task_id=t.task_id, kind="question")
             return SessionStart(await self.mem.sessions.get(session.session_id), [reply], t.task_id)
-        reply = Reply(text=render("greeting", lang), text_en=render("greeting", "en"), lang=lang, kind="say",
+        reply = Reply(text=say("greeting", lang), text_en=say("greeting", "en"), lang=lang, kind="say",
                       template="greeting")
         await self.mem.conversation.add(role="agent", text_en=reply.text_en, text_original=reply.text, lang=lang,
                                         session_id=session.session_id, task_id=None)
@@ -95,38 +114,39 @@ class SessionRuntime:
         r2 = await self.rt.handle(Event(task_id=target, kind="user_message", text=text, payload=payload),
                                   session.session_id)
         r2 = await self._follow_switch(session, r2, text, payload, depth + 1)
-        r2.extra = r.replies + r2.extra  # what the previous task said ("I've saved the earlier task")
+        r2.extra = r.replies + r2.extra
         return r2
 
     async def approve(self, task_id: str, approval_id: str, approved: bool) -> TurnResult:
-        return await self.rt.handle(Event(task_id=task_id, kind="approval",
-                                          payload={"approved": approved, "approval_id": approval_id}))
+        return await self.rt.approve(task_id, approval_id, approved)
+
+    async def approve_task(self, task_id: str, approval_id: str, approved: bool) -> TurnResult:
+        return await self.rt.approve(task_id, approval_id, approved)
 
     async def take_control(self, task_id: str) -> None:
-        """User grabs the browser in live mode (e.g. to type an OTP)."""
         await self.deps.browser.set_control(task_id, "user")
         task = await self.deps.store.get_task(task_id)
         if task:
             task.control = "user"
+            if task.pending_handoff is None:
+                ph = task.observation.page_hash if task.observation else ""
+                task.pending_handoff = Handoff(kind="takeover", reason_en="User took control", page_hash=ph)
+            task.status = Status.WAITING_USER
             await self.deps.store.save_task(task)
-            self.deps.emit("handoff", task, state="taken", kind="takeover")
+            self.deps.bus.publish(AgentEvent(type="handoff", task_id=task_id, session_id=task.session_id,
+                                             data={"state": "taken", "kind": "takeover"}))
 
     async def return_control(self, task_id: str) -> TurnResult:
-        """User hands the browser back; the agent checks the page changed and continues."""
+        await self.deps.browser.set_control(task_id, "agent")
         task = await self.deps.store.get_task(task_id)
-        if task and task.pending_handoff is None:  # a voluntary takeover, not a requested handoff
-            from .state import Handoff
-
-            obs = await self.deps.browser.observe(task_id) if self.deps.browser.has_session(task_id) else None
-            task.pending_handoff = Handoff(kind="takeover", page_hash="")
-            task.observation = obs or task.observation
+        if task:
+            task.control = "agent"
+            if task.pending_handoff is None:
+                task.pending_handoff = Handoff(kind="takeover", page_hash="")
             await self.deps.store.save_task(task)
-        return await self.rt.handle(Event(task_id=task_id, kind="handoff_done"))
+        return await self.rt.return_control(task_id)
 
     async def end(self, session_id: str) -> str:
-        """Complete the sitting: save a summary, archive its artifact folder (with the transcript),
-        purge secrets of finished tasks, and make sure every open task has a reminder so nothing
-        is silently dropped. Calling it again is a no-op."""
         session = await self.mem.sessions.get(session_id)
         if session is None:
             return ""
@@ -148,16 +168,11 @@ class SessionRuntime:
             if t.status in {s.value for s in OPEN} and not any(
                     j.status == "pending" and j.reason in ("reminder", "follow_up", "retry", "wake", "continue")
                     for j in jobs):
-                await self.deps.store.schedule_job(t.task_id, self.deps.clock() + self.deps.config.reminder_delay_s,
+                await self.deps.store.schedule_job(t.task_id, time.time() + getattr(self.deps.settings, "reminder_delay_s", 1800.0),
                                                    "reminder")
         return summary
 
     async def add_upload(self, session_id: str, *, data: bytes, file_name: str, mime: str) -> UploadResult:
-        """The user attached a file (bill photo, certificate PDF) in this conversation.
-
-        Stored encrypted in the user's folder and linked to the user, session and active task. If
-        the task is waiting at an upload step (upload handoff), the file is put into the page's
-        file input and the agent continues; otherwise it stays available for when it is needed."""
         session = await self.mem.sessions.get(session_id)
         if session is None or not session.open:
             raise KeyError(f"no open session {session_id}")
@@ -167,8 +182,6 @@ class SessionRuntime:
         await self.mem.conversation.add(role="user", text_en=f"[uploaded a file: {ref.title}]", text_original=None,
                                         lang=session.lang, session_id=session_id, task_id=tid, kind="upload",
                                         meta={"artifact_id": ref.artifact_id, "mime": mime, "size": ref.size})
-        from .events import AgentEvent
-
         self.deps.bus.publish(AgentEvent(type="upload", task_id=tid, session_id=session_id, data={
             "artifact_id": ref.artifact_id, "file_name": ref.title, "mime": mime, "size": ref.size}))
         turn = None
@@ -182,18 +195,152 @@ class SessionRuntime:
         return UploadResult(ref, tid, turn)
 
     async def close_idle(self, idle_s: float) -> list[str]:
-        """Complete sittings that just stopped (tab closed, call dropped) after `idle_s` quiet."""
         closed = []
         for sid in await self.mem.sessions.idle(idle_s):
             await self.end(sid)
             closed.append(sid)
         return closed
 
+    async def set_language(self, session_id: str, lang: str) -> str:
+        if lang not in ("en", "ta"):
+            raise ValueError("lang must be 'en' or 'ta'")
+        session = await self.mem.sessions.get(session_id)
+        if session is None or not session.open:
+            raise KeyError(f"no open session {session_id}")
+        await self.mem.sessions.set_lang(session_id, lang)
+        await self.deps.store.save_profile(session.user_id, {"lang": lang, "lang_locked": True})
+        await self.mem.users.remember(session.user_id, "language", lang, consented=True)
+        if session.active_task_id and (task := await self.deps.store.get_task(session.active_task_id)):
+            task.lang.user_pref = lang
+            task.lang.locked = True
+            await self.deps.store.save_task(task)
+        return lang
+
 
 def _about_task(text: str, task) -> bool:
-    """A finished task stays active only for follow-up questions about it (e.g. its reference)."""
     t = text.lower()
     return bool(task.reference_id and task.reference_id.lower() in t)
 
 
-__all__ = ["OutMessage", "SessionRuntime", "SessionStart"]
+def _topic_label(task, t, lang: str) -> str:
+    """Short human-readable topic name for resuming a conversation, never raw user monologue."""
+    proc_svc = task.procedure.service if getattr(task, "procedure", None) and task.procedure.service else ""
+    raw = (task.service or proc_svc or "").strip()
+    if raw:
+        return raw.replace("_", " ").strip()[:60]
+    cand = (t.goal_original if lang == "ta" else t.goal) or t.goal or ""
+    if task.goal_en and task.goal_en != task.goal_original:
+        cand = task.goal_en
+    words = [w for w in cand.strip().split() if w]
+    if not words:
+        return "your previous request" if lang == "en" else "உங்கள் முந்தைய கோரிக்கை"
+    return " ".join(words[:6])[:60]
+
+
+class TaskWorker:
+    def __init__(self, runtime: AgentRuntime, *, poll_s: float = 2.0, sessions: SessionRuntime | None = None,
+                 session_idle_s: float = 1800.0):
+        self.rt = runtime
+        self.store = runtime.deps.store
+        self.poll_s = poll_s
+        self.sessions = sessions
+        self.session_idle_s = session_idle_s
+        self.lease_owner = f"worker-{uuid.uuid4().hex[:12]}"  # unique: leases must exclude other workers
+        self.lease_s = 60.0
+
+    async def run_once(self) -> int:
+        if self.sessions is not None and self.session_idle_s > 0:
+            await self.sessions.close_idle(self.session_idle_s)
+        ran = 0
+        for job in await self.store.claim_due_jobs(self.lease_s, limit=5):
+            if not await self.store.acquire_lease(job.task_id, self.lease_owner, self.lease_s):
+                continue
+            try:
+                await self.rt.handle(Event(task_id=job.task_id, kind="timer", payload={"reason": job.reason}),
+                                     lease_owner=self.lease_owner)
+                await self.store.finish_job(job.id, status="done")
+                ran += 1
+            except Exception as e:
+                log.warning("job %s failed: %s", job.id, e)
+                await self.store.finish_job(job.id, status="failed", error=str(e))
+            finally:
+                await self.store.release_lease(job.task_id, self.lease_owner)
+        return ran
+
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                await self.run_once()
+            except Exception:
+                log.exception("worker tick failed")
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=self.poll_s)
+
+
+@dataclass
+class App:
+    runtime: AgentRuntime
+    sessions: SessionRuntime
+    deps: AgentDeps
+    browser_manager: BrowserSessionManager | None = None
+    session_idle_s: float = 1800.0
+    voice: Any = None
+    upload_max_bytes: int = 10 * 1024 * 1024
+    features: dict[str, bool] = field(default_factory=dict)
+
+    async def close(self) -> None:
+        if self.browser_manager is not None:
+            await self.browser_manager.close_all()
+        await self.deps.store.close()
+
+
+def build_search(settings: Settings) -> SearchService:
+    """Build the live search stack, or an explicitly unavailable one without a Tavily key.
+
+    SearchService owns the provider contract, monthly credit guard, and response cache.  Keeping
+    the no-key case as ``None`` lets the agent return its normal actionable configuration error
+    instead of silently switching to fixture data.
+    """
+    key = settings.tavily_key()
+    provider = TavilyProvider(key) if key else None
+    guard = CreditGuard(settings.data_dir / "search_credits.json", settings.tavily_monthly_credits)
+    cache = ResponseCache(settings.llm_state_dir / "search_cache.sqlite", settings.search_cache_ttl_s)
+    return SearchService(provider=provider, guard=guard, cache=cache)
+
+
+async def build_app(settings: Settings, *, store=None, llm: LLMClient | None = None,
+                    search: SearchService | None = None, browser=None,
+                    clock: Callable[[], float] = time.time) -> App:
+    store = store or await open_store(settings.database_url, settings.agent_db_path, clock=clock)
+    llm = llm or build_llm(settings)
+    search = search or build_search(settings)
+    key = load_or_create_key(settings.vault_key.get_secret_value() if settings.vault_key else None, settings.vault_key_file)
+    memory = MemoryHub.build(store, key, settings.artifacts_dir)
+
+    manager: BrowserSessionManager | None = None
+    if browser is None:
+        dev_hosts = [h.strip() for h in (getattr(settings, "agent_dev_hosts", "") or "").split(",") if h.strip()]
+        # Force headless=True so no OS taskbar Chromium window opens; browser renders inside the web app.
+        manager = BrowserSessionManager(
+            headless=True,
+            slow_mo_ms=settings.browser_slow_mo_ms,
+            dev_hosts=dev_hosts,
+        )
+        browser = PlaywrightBrowserService(manager)
+
+    bus = EventBus()
+    deps = AgentDeps(store=store, memory=memory, llm=llm, search=search, browser=browser,
+                     events=bus, settings=settings)
+    rt = AgentRuntime(deps)
+    voice = None
+    if settings.livekit_ready():
+        from ..api import VoiceRooms
+
+        voice = VoiceRooms(server_url=settings.livekit_url, public_url=settings.livekit_public_url,
+                           api_key=settings.livekit_api_key,
+                           api_secret=settings.livekit_api_secret.get_secret_value())
+    return App(rt, SessionRuntime(rt), deps, manager, session_idle_s=settings.session_idle_timeout_s,
+               voice=voice, upload_max_bytes=settings.upload_max_mb * 1024 * 1024, features=settings.features())
+
+
+__all__ = ["App", "OutMessage", "SessionRuntime", "SessionStart", "TaskWorker", "UploadResult", "build_app", "build_search"]

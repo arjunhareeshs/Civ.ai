@@ -8,12 +8,12 @@ import httpx
 import pytest
 
 from app.agent.state import Citation, Procedure, ProcedureStep
-from app.llm.cache import ResponseCache
-from app.tools.registry import ToolError
-from app.tools.web_search import ResearchRequest, SearchHit, SearchInput, SearchService
-from app.tools.web_search import citation_manager, query_planner, ranker
-from app.tools.web_search.credits import CreditGuard
-from app.tools.web_search.tavily_provider import TavilyProvider
+from app.llm import ResponseCache
+from app.agent.state import ToolError
+from app.search import ResearchRequest, SearchHit, SearchInput, SearchService
+from app import search as citation_manager, search as query_planner, search as ranker
+from app.search import CreditGuard
+from app.search import TavilyProvider
 
 
 def tavily(handler) -> TavilyProvider:

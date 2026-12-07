@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import httpx
 
-from app.agent.factory import App
-from app.api.server import create_api
+from app.agent.session import App
+from app.api import create_api
 
 from ..agent.fakes import make_env
 
@@ -48,3 +48,36 @@ async def test_session_flow_over_http(tmp_path):
         assert health["database"] in ("sqlite", "postgres")
         assert (await c.get("/")).status_code == 200
     await env.close()
+
+
+async def test_new_conversation_does_not_resume_the_old_task(tmp_path):
+    env = await make_env(tmp_path)
+    api = create_api(App(env.runtime, env.sessions, env.deps, None), run_worker=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://t") as c:
+        sid = (await c.post("/api/sessions", json={"user_id": "u1"})).json()["session_id"]
+        await c.post(f"/api/sessions/{sid}/messages", json={"text": "I need an income certificate appointment"})
+        await c.post(f"/api/sessions/{sid}/end")
+        again = (await c.post("/api/sessions", json={"user_id": "u1"})).json()
+        assert again["resume_task_id"] and again["replies"][0]["template"] == "resume"  # default: offer to continue
+        fresh = (await c.post("/api/sessions", json={"user_id": "u1", "resume": False})).json()
+        assert fresh["resume_task_id"] is None and fresh["replies"][0]["template"] == "greeting"
+        assert any(t["status"] != "done" for t in (await c.get("/api/users/u1/tasks")).json())  # task kept
+    await env.close()
+
+
+def test_old_page_is_shown_only_when_open_and_agreed():
+    """Opening the app must not pop up the last task's browser before the user agrees to continue."""
+    from types import SimpleNamespace
+
+    from app.agent.state import BrowserObservation, Question, TaskState
+    from app.api import show_open_page
+
+    open_browser = SimpleNamespace(has_session=lambda tid: True)
+    closed_browser = SimpleNamespace(has_session=lambda tid: False)
+    t = TaskState(user_id="u1")
+    assert not show_open_page(t, open_browser) and not show_open_page(None, open_browser)
+    t.observation = BrowserObservation(url="https://x.gov.in/form")
+    assert show_open_page(t, open_browser)
+    assert not show_open_page(t, closed_browser)  # e.g. after a backend restart
+    t.current_question = Question(kind="yes_no", purpose="resume", text_en="Shall we continue?")
+    assert not show_open_page(t, open_browser)  # still only asking

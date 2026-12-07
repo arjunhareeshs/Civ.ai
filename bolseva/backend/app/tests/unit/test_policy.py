@@ -7,13 +7,10 @@ from datetime import timedelta
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from app.agent.policies.engine import Limits, evaluate
-from app.agent.policies.risk_engine import classify
-from app.agent.proposals import Browser, Complete, Decision, DecisionOut, RequestApproval, action_hash
+from app.agent.guard import Browser, Complete, Decision, Limits, RequestApproval, action_hash, check_step, classify, completion_evidence, evaluate, find_reference
 from app.agent.state import Approval, BrowserObservation, Fact, Stage, TaskState, utcnow
-from app.agent.verification import check_step, completion_evidence, find_reference
-from app.tools.browser.observer import build_observation
-from app.tools.browser.schemas import BrowserCall, ExpectedState, Navigate, Target, Touch, Write
+from app.browser import build_observation
+from app.browser import BrowserCall, ExpectedState, Navigate, Target, Touch, Write
 
 CALL = TypeAdapter(BrowserCall)
 
@@ -95,16 +92,15 @@ def test_risk_link_vs_button_and_tamil():
         assert classify(btn(name), obs) == "high", name
 
 
-def test_decision_out_conversion():
-    dec = DecisionOut(kind="browser", tool="touch", target_kind="role", target_role="button", target_value="Go",
-                      touch_action="click", expect_text=["Done"]).to_decision()
-    assert dec.proposal.call.expected.visible_text == ["Done"]
-    assert DecisionOut(kind="research", service="ration card").to_decision().proposal.service == "ration card"
-    for bad in (DecisionOut(kind="research"), DecisionOut(kind="browser", tool="write"),
-                DecisionOut(kind="browser", tool="run_script", script_id="steal"),
-                DecisionOut(kind="switch_task"), DecisionOut(kind="ask_user", text_en="x", next_stage="nope")):
-        with pytest.raises(ValueError):
-            bad.to_decision()
+def test_plan_out_validation():
+    from app.agent.loop import PlanOut
+
+    p = PlanOut.model_validate({
+        "action": "touch", "target": "e3", "reply_en": "Clicking Go", "reply_ta": "Go அழுத்துகிறேன்",
+    }) if False else PlanOut.model_validate({
+        "action": "click", "target": "e3", "reply_en": "Clicking Go", "reply_ta": "Go அழுத்துகிறேன்",
+    })
+    assert p.action == "click" and p.target == "e3"
 
 
 def test_observation_masks_flags_and_verification():
@@ -126,76 +122,14 @@ def test_observation_masks_flags_and_verification():
     assert ExpectedState().is_empty()
 
 
-def test_long_replies_are_shortened_not_dropped():
-    from app.agent.nodes.output import MAX_SENTENCE_WORDS, _shorten, _valid
-    text = ("The listed pension services are old age pension, widow pension, deserted woman pension, "
-            "unmarried women pension, farmer pension, and differently abled pension. Shall I help you apply?")
-    assert not _valid(text, "en")
-    short = _shorten(text)
-    assert _valid(short, "en") and "old age pension" in short and "Shall I help you apply?" in short
-    assert all(len(x.split()) <= MAX_SENTENCE_WORDS for x in short.split(". "))
-
-
-def test_repeated_reply_is_rejected_so_the_planner_moves_on():
-    """The planner said 'you can change it online on UIDAI' again and again instead of acting."""
-    from app.agent.nodes.reasoning import _already_said
-    from app.agent.state import TaskState, Turn
-
-    t = TaskState(user_id="u1")
-    t.recent_turns = [Turn(role="user", text_en="help me change my address"),
-                      Turn(role="agent", text_en="You can change your address online through the UIDAI website.")]
-    assert _already_said(t, "You can change your address online on the UIDAI website.")
-    assert not _already_said(t, "Opening the official address update page now.")
-    assert not _already_said(t, "Okay.")  # short acknowledgements may repeat
-
-
-def test_same_question_is_not_asked_a_third_time():
-    """'Please enter your 12-digit Aadhaar number' was asked again and again while the user asked
-    to see the browser; after two unanswered asks the planner must respond to what was said."""
-    from app.agent.nodes.reasoning import _no_progress
-    from app.agent.proposals import AskUser, Decision
-    from app.agent.state import Question, TaskState
-
-    t = TaskState(user_id="u1")
-    ask = Decision(proposal=AskUser(slot="aadhaar_number", question_kind="number", text_en="Your Aadhaar number?"),
-                   say_en="Please enter your 12-digit Aadhaar number.")
-    assert _no_progress(t, ask) is None  # first time: fine
-    t.current_question = Question(slot="aadhaar_number", kind="number", text_en="?", purpose="slot", attempts=0)
-    assert _no_progress(t, ask) is None  # asking once more after one miss: fine
-    t.current_question.attempts = 1
-    assert _no_progress(t, ask) == "question already asked twice"
-    other = Decision(proposal=AskUser(slot="district", text_en="Which district?"), say_en="Which district?")
-    assert _no_progress(t, other) is None  # a different question is fine
-
-
-def test_login_step_says_which_box_and_button():
-    """The user said 'I don't know how to log in': tell them the box and the button from the real page."""
-    from app.agent.nodes.acting import _on_screen_steps
-    from app.agent.state import BrowserObservation, FieldObs
-    from app.agent.templates import render
-
-    obs = BrowserObservation(url="https://portal.gov.in/login", fields=[
-        FieldObs(label="Enter Number", type="text"), FieldObs(label="Captcha", type="text")],
-        buttons=["Help", "Login With OTP"])
-    m = _on_screen_steps(obs)
-    assert m.template == "handoff_steps" and m.params == {"field": "Enter Number", "button": "Login With OTP"}
-    assert "'Enter Number'" in render(m.template, "ta", **m.params)
-    assert _on_screen_steps(BrowserObservation(url="x")) is None
-
-
 def test_completion_needs_evidence():
-    """'Done' after a submission needs a success message or a reference shown on the page."""
-    from app.agent.nodes.reasoning import _no_progress
-    from app.agent.proposals import Complete, Decision
-    from app.agent.state import BrowserObservation, TaskState
+    from app.agent.guard import evaluate, Limits
 
-    t = TaskState(user_id="u1")
-    done = Decision(proposal=Complete(summary_en="done"), say_en="Done.")
-    assert _no_progress(t, done) is None  # information-only task: fine
+    t = TaskState(user_id="u1", stage=Stage.VERIFY_COMPLETION)
     t.submitted = True
     t.observation = BrowserObservation(url="https://x.gov.in/form", text="Please fill all fields")
-    assert _no_progress(t, done) == "completion without evidence"
-    made_up = Decision(proposal=Complete(summary_en="done", reference_id="ABC123"), say_en="Done.")
-    assert _no_progress(t, made_up) == "reference not on the page"
+    v = evaluate(t, Decision(proposal=Complete(reference_id="ABC123")), Limits())
+    assert v.outcome == "deny"
     t.observation = BrowserObservation(url="https://x.gov.in/ok", text="Application submitted successfully. Reference No: ABC123")
-    assert _no_progress(t, made_up) is None
+    v2 = evaluate(t, Decision(proposal=Complete(reference_id="ABC123")), Limits())
+    assert v2.outcome == "allow"

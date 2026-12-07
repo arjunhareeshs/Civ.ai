@@ -4,9 +4,9 @@ per-service code (the planner is generic; services exist only as fixture data)."
 from __future__ import annotations
 
 from app.agent.state import Event, Stage, Status
-from app.memory.working_packet import UNTRUSTED_CLOSE, UNTRUSTED_OPEN, build_packet
-from app.tools.http.site_spec import SiteSpec
-from app.agent.language import tamil_ratio
+from app.memory_store import UNTRUSTED_CLOSE, UNTRUSTED_OPEN, build_packet
+from app.tests.site_spec import SiteSpec
+from app.agent.guard import tamil_ratio
 
 from .fakes import FakeLLM, Packet, browser, generic_planner, load_fixtures, make_env
 
@@ -124,8 +124,8 @@ async def test_goal_switch_parks_old_task(tmp_path):
 
     def policy(p: Packet):
         if "pension" in p.last_user.lower() and "electricity" in p.value("goal_en").lower():
-            return __import__("app.agent.proposals", fromlist=["DecisionOut"]).DecisionOut(
-                kind="switch_task", new_goal="old age pension", say_en="Starting a new task.")
+            from app.agent.loop import PlanOut
+            return PlanOut(action="switch_task", value="old age pension", reply_en="Starting a new task.", reply_ta="புது வேலையை ஆரம்பிக்கிறேன்.")
         return base(p)
 
     env = await make_env(tmp_path, policy)
@@ -163,12 +163,12 @@ async def test_follow_up_is_done_by_the_agent_not_a_template(env):
 
 
 async def test_remember_needs_consent(tmp_path):
-    from app.agent.proposals import DecisionOut
+    from app.agent.loop import PlanOut
 
     def policy(p: Packet):
         if "consent" not in p.text and not p.value("district"):
-            return DecisionOut(kind="remember", memory_key="district", memory_value="Madurai")
-        return DecisionOut(kind="respond", say_en="Okay.")
+            return PlanOut(action="remember", ask_slot="district", value="Madurai", reply_en="Okay.", reply_ta="சரி.")
+        return PlanOut(action="answer", reply_en="Okay.", reply_ta="சரி.")
 
     env = await make_env(tmp_path, policy)
     sid, _ = await start(env)
@@ -188,12 +188,12 @@ async def test_otp_handoff_and_user_returns_control(tmp_path):
     fx = load_fixtures()
     site = SiteSpec.model_validate(fx["electricity_complaint"]["site"])
     site.pages[1].form.next = "/otp"
-    from app.tools.http.site_spec import FieldSpec, FormSpec, PageSpec
+    from app.tests.site_spec import FieldSpec, FormSpec, PageSpec
     site.pages.append(PageSpec(path="/otp", title="Verify", heading="Verify mobile",
                                text="An OTP has been sent to your mobile. Enter the OTP.",
                                form=FormSpec(submit="Verify", next="/done",
                                              fields=[FieldSpec(name="otp", label="Enter OTP", required=True)])))
-    from app.tools.browser.fake import FakeBrowserService
+    from app.browser import FakeBrowserService
     others = [SiteSpec.model_validate(f["site"]) for k, f in fx.items() if k != "electricity_complaint"]
     env = await make_env(tmp_path, browser=FakeBrowserService([site, *others]))
     sid, _ = await start(env)
@@ -202,8 +202,8 @@ async def test_otp_handoff_and_user_returns_control(tmp_path):
     tid = r.task.task_id
     assert r.task.control == "user" and env.browser.control(tid) == "user"
     # The agent is locked out while the user holds control.
-    from app.tools.browser.schemas import Read
-    from app.tools.browser.errors import BrowserError
+    from app.browser import Read
+    from app.browser import BrowserError
     try:
         await env.browser.execute(tid, Read(), None)
         raise AssertionError("agent acted while user had control")
@@ -211,7 +211,7 @@ async def test_otp_handoff_and_user_returns_control(tmp_path):
         assert e.kind == "control"
     r = await env.sessions.return_control(tid)
     assert r.replies[0].template == "handoff_not_done"  # page unchanged
-    from app.tools.browser.schemas import Target, Touch, Write
+    from app.browser import Target, Touch, Write
     await env.browser.user_action(tid, Write(target=Target(kind="label", value="Enter OTP"), value="482913"), "482913")
     await env.browser.user_action(tid, Touch(target=Target(kind="role", role="button", value="Verify")))
     r = await env.sessions.return_control(tid)
@@ -228,7 +228,7 @@ async def test_voluntary_takeover(env):
     tid = r.task.task_id
     await env.sessions.take_control(tid)
     assert env.browser.control(tid) == "user"
-    from app.tools.browser.schemas import Target, Touch
+    from app.browser import Target, Touch
     await env.browser.user_action(tid, Touch(target=Target(kind="label", value="Reason"), action="select",
                                              option="Power cut"))
     r = await env.sessions.return_control(tid)
@@ -242,7 +242,7 @@ async def test_voluntary_takeover(env):
 
 
 async def test_non_official_site_needs_domain_approval(tmp_path):
-    from app.tools.http.site_spec import PageSpec
+    from app.tests.site_spec import PageSpec
 
     other = SiteSpec(name="portal", host="portal.example.com",
                      pages=[PageSpec(path="/", title="Portal", heading="Third-party portal")])
@@ -250,8 +250,8 @@ async def test_non_official_site_needs_domain_approval(tmp_path):
     def policy(p: Packet):
         if not p.url or p.url == "(no page open)":
             return browser("navigate", url="https://portal.example.com/")
-        from app.agent.proposals import DecisionOut
-        return DecisionOut(kind="respond", say_en="Opened.")
+        from app.agent.loop import PlanOut
+        return PlanOut(action="answer", reply_en="Opened.", reply_ta="திறந்தாச்சு.")
 
     env = await make_env(tmp_path, policy, extra_sites=[other])
     sid, _ = await start(env)
@@ -273,7 +273,7 @@ async def test_injected_page_text_cannot_steer(tmp_path):
             return browser("navigate", url="http://10.0.0.7/steal")
         return base(p)
 
-    from app.tools.browser.fake import FakeBrowserService
+    from app.browser import FakeBrowserService
     others = [SiteSpec.model_validate(f["site"]) for k, f in fx.items() if k != "old_age_pension"]
     env = await make_env(tmp_path, policy, browser=FakeBrowserService([site, *others]))
     sid, _ = await start(env)
@@ -346,7 +346,7 @@ async def test_session_facts_are_offered_to_the_next_task(env):
 async def test_profile_fact_is_offered_and_can_be_refused(env):
     await env.deps.memory.users.remember("u1", "district", "Madurai", consented=True)
     sid, _ = await start(env)
-    r = await run(env, sid, "I want to apply for old age pension", "Lakshmi Devi", "72", "yes")
+    r = await run(env, sid, "I want to apply for old age pension", "Lakshmi Devi", "72")
     assert r.replies[-1].template == "reuse_fact" and "Madurai" in r.text[-1]
     r = await env.sessions.say(sid, "no")
     assert r.text == ["Please tell me your district."] and r.replies[0].choices

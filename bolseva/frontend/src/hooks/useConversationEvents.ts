@@ -60,7 +60,9 @@ export const useConversationEvents = ({ sessionId, onEvent, onAssistantStateChan
   const [progressText, setProgressText] = useState<string>('');
   const [isConnected, setIsConnected] = useState(false);
   const cb = useRef({ onEvent, onAssistantStateChange });
-  cb.current = { onEvent, onAssistantStateChange };
+  useEffect(() => {
+    cb.current = { onEvent, onAssistantStateChange };
+  });
 
   const addMessage = useCallback((msg: Omit<ChatMessage, 'id' | 'timestamp'>) => {
     const m: ChatMessage = { ...msg, id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, timestamp: now() };
@@ -76,7 +78,15 @@ export const useConversationEvents = ({ sessionId, onEvent, onAssistantStateChan
     (ev: AgentEvent) => {
       const d = ev.data || {};
       const tid = ev.task_id;
-      if (tid) setActiveTaskId(tid);
+      if (tid) {
+        setActiveTaskId((prev) => {
+          if (prev && prev !== tid) {
+            setCompletion(null);
+            setLiveBrowser((b) => (b && b.taskId === tid ? b : null));
+          }
+          return tid;
+        });
+      }
       const state = (s: AssistantState) => cb.current.onAssistantStateChange?.(s);
 
       switch (ev.type) {
@@ -95,6 +105,7 @@ export const useConversationEvents = ({ sessionId, onEvent, onAssistantStateChan
               prev && tid === prev.taskId
                 ? {
                     ...prev,
+                    control: 'agent',
                     currentAction: label,
                     actions: [
                       ...prev.actions.map((a) => ({ ...a, status: 'done' as const })),
@@ -111,12 +122,12 @@ export const useConversationEvents = ({ sessionId, onEvent, onAssistantStateChan
           }
           break;
         case 'checkpoint': {
-          const label = STEP_LABEL[d.tool] || (d.tool === 'handoff' ? 'Your step' : 'Step');
+          const label = STEP_LABEL[d.tool] || 'Step';
           const verdict = d.outcome === 'error' ? `problem: ${(d.errors || [])[0] || 'the page shows an error'}`
             : d.outcome === 'no_change' ? 'no change on the page' : 'done';
           const line = `${label}${d.target ? ` (${d.target})` : ''}: ${verdict}`;
           setProgressText(line);
-          setLiveBrowser((prev) => (prev ? { ...prev, currentAction: line } : prev));
+          setLiveBrowser((prev) => (prev ? { ...prev, control: 'user', currentAction: line } : prev));
           break;
         }
         case 'browser':
@@ -126,10 +137,10 @@ export const useConversationEvents = ({ sessionId, onEvent, onAssistantStateChan
               taskId: tid,
               url: d.url,
               pageTitle: d.title || d.url,
-              control: prev?.taskId === tid ? prev.control : 'agent',
+              control: prev?.taskId === tid ? prev.control : 'user',
               currentAction: prev?.taskId === tid ? prev.currentAction : 'Page loaded',
               actions: prev?.taskId === tid ? prev.actions : [],
-              hasHandoff: prev?.taskId === tid ? prev.hasHandoff : false,
+              hasHandoff: false,
             }));
           }
           break;
@@ -153,13 +164,9 @@ export const useConversationEvents = ({ sessionId, onEvent, onAssistantStateChan
             prev
               ? {
                   ...prev,
-                  hasHandoff: d.state === 'requested',
+                  hasHandoff: false,
                   handoffKind: d.kind,
-                  control: d.state === 'taken' ? 'user' : d.state === 'returned' ? 'agent' : prev.control,
-                  handoffInstruction:
-                    d.kind === 'upload'
-                      ? 'The website needs a document. Attach it with the paper-clip button and I will put it in.'
-                      : `Please complete the ${d.kind || 'OTP'} step on the screen yourself, then hand control back.`,
+                  control: 'user',
                 }
               : prev,
           );

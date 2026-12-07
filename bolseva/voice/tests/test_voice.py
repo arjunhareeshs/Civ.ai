@@ -88,7 +88,7 @@ def test_turn_handling_never_preempts_side_effecting_backend_turns():
     assert bolseva["preemptive_generation"]["enabled"] is False
     assert sarvam["preemptive_generation"]["enabled"] is True and sarvam["preemptive_generation"]["preemptive_tts"]
     assert bolseva["interruption"]["enabled"] is True  # barge-in on
-    assert bolseva["endpointing"]["max_delay"] >= 2.0   # patient with slow speakers
+    assert bolseva["endpointing"]["max_delay"] >= 1.0   # responsive yet patient
 
 
 def test_voice_bank_switches_language_and_speaker():
@@ -212,11 +212,50 @@ async def test_unreachable_backend_raises_backend_error():
 async def test_tools_delegate_to_backend(backend):
     hooks = WorkflowHooks(BolsevaClient(backend.url, timeout_s=5), VoiceState(user_id="u1", lang="en-IN"))
     tools = {t.info.name: t for t in build_tools(hooks)}
-    assert set(tools) >= {"help_with_service", "list_my_tasks", "check_task_status", "approve_action",
-                          "browser_control"}
+    assert set(tools) >= {"help_with_service", "list_my_tasks", "check_task_status", "approve_action"}
+    assert "browser_control" not in tools
     assert await tools["help_with_service"]("I need old age pension") == "Sure, let me check. What is your name?"
     assert "old age pension - waiting_user" in await tools["list_my_tasks"]()
     await hooks.client.close()
+
+
+async def test_say_stream_and_waiting_on_screen_state(backend):
+    """Streaming turns yield incremental replies without waiting, and waiting_on_screen tracks handoffs."""
+    import json
+    from types import SimpleNamespace
+
+    async def stream_handler(req):
+        async def _resp():
+            resp = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+            await resp.prepare(req)
+            await resp.write((json.dumps({"type": "reply", "reply": {"text": "First **step** [e1].", "lang": "ta"}}) + "\n").encode())
+            await resp.write((json.dumps({
+                "type": "done", "task_id": "t9", "status": "waiting_user", "stage": "guided_browser_step",
+                "handoff": "otp", "pending_approval": None, "reference_id": None,
+                "replies": [{"text": "First **step** [e1].", "lang": "ta"}],
+            }) + "\n").encode())
+            return resp
+        return await _resp()
+
+    app = backend.app()
+    app.router.add_post("/api/sessions/{sid}/messages/stream", stream_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+    a = _agent(url, "ta-IN")
+    a.hooks.state.session_id = "s9"
+    try:
+        await a.on_user_turn_completed(_ctx("otp"), SimpleNamespace(text_content="otp"))
+        assert a.hooks.state.lang == "ta-IN"  # short Latin utterance never flips active Tamil
+        out = await _run_node(a, "otp")
+        assert a.hooks.state.lang == "ta-IN"
+        assert a.hooks.state.waiting_on_screen is True
+        assert out[0] == "First step." and isinstance(out[1], FlushSentinel)
+    finally:
+        await a.hooks.client.close()
+        await runner.cleanup()
 
 
 # --------------------------------------------------------------------------- llm_node bridge

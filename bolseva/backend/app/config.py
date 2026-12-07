@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     llm_fast_rpd: int = 400
     llm_smart_rpm: int = 4
     llm_smart_rpd: int = 18
-    llm_timeout_s: float = 20.0
+    llm_timeout_s: float = 12.0
     llm_max_retries: int = 2
     llm_max_concurrency: int = 4
     llm_max_output_tokens: int = 1024
@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     llm_fallback_rpm: int = 20
     llm_fallback_rpd: int = 300
     sarvam_api_key: SecretStr = SecretStr("")
-    llm_cache_enabled: bool = True
+    llm_cache_enabled: bool = False
     llm_cache_ttl_s: int = 7 * 24 * 3600
 
     # Database: Postgres (Supabase) when set, else SQLite at agent_db_path.
@@ -85,6 +85,20 @@ class Settings(BaseSettings):
     # Official domains are governed by app/knowledge/domains.yaml, not here.
     agent_dev_hosts: str = ""
     agent_helpline: str = ""  # optional fallback; the official helpline from research is preferred
+    # ReAct loop (app/agent/loop.py)
+    agent_max_steps: int = 10  # reason->act->observe iterations per user turn
+    agent_plan_model: Literal["fast", "smart"] = "smart"  # model tier that picks the next tool
+    agent_plan_temperature: float = 0.1
+    agent_plan_max_tokens: int = 900
+    agent_digest_model: Literal["fast", "smart"] = "fast"  # turns search results into a Procedure
+    agent_packet_tokens: int = 1800  # context packet budget per planning call
+    agent_lease_ttl_s: float = 30.0  # per-task runtime lease (renewed by a heartbeat while a turn runs)
+    agent_llm_timeout_s: float = 60.0  # one planning / digest LLM call
+    agent_tool_timeout_s: float = 45.0  # one browser action, observation or screenshot
+    agent_search_timeout_s: float = 90.0  # one research call (search + page extraction)
+    agent_approval_ttl_s: int = 300  # how long a submit/domain approval stays valid
+    agent_retry_delay_s: int = 60  # retry a turn after the LLM was unavailable
+    agent_follow_up_delay_s: int = 24 * 3600  # status check after a reference number is issued
 
     # Browser / live mode
     browser_headless: bool = True  # false = a visible Chromium window (live mode on this machine)

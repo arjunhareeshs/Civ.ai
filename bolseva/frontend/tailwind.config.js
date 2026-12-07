@@ -33,25 +33,18 @@ export default {
         '3xl': ['32px', '1.25'],
       },
       borderRadius: {
-        'card': '18px',
+        'card': '14px',
         'pill': '9999px',
       },
       boxShadow: {
         'subtle': '0 2px 8px -2px rgba(46, 41, 38, 0.05), 0 1px 3px 0 rgba(46, 41, 38, 0.03)',
         'elevated': '0 8px 24px -4px rgba(46, 41, 38, 0.07), 0 3px 6px -2px rgba(46, 41, 38, 0.04)',
-        'orb': '0 12px 32px -8px rgba(200, 92, 92, 0.35)',
+        'orb': '0 8px 18px -10px rgba(46, 41, 38, 0.28)',
       },
       animation: {
-        'breathe': 'breathe 4s ease-in-out infinite',
         'pulse-subtle': 'pulseSubtle 2.5s ease-in-out infinite',
-        'float': 'float 3.5s ease-in-out infinite',
-        'spin-slow': 'spin 12s linear infinite',
       },
       keyframes: {
-        breathe: {
-          '0%, 100%': { transform: 'scale(1)', opacity: '0.8' },
-          '50%': { transform: 'scale(1.08)', opacity: '1' },
-        },
         pulseSubtle: {
           '0%, 100%': { transform: 'scale(1)' },
           '50%': { transform: 'scale(1.03)' },
