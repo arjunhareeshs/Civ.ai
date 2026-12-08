@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     llm_state_dir: Path | None = None
     agent_db_path: Path | None = None
     artifacts_dir: Path | None = None
+    downloads_dir: Path | None = None
     vault_key: SecretStr = SecretStr("")  # Fernet key; empty in dev = auto-created key file
     upload_max_mb: int = 10
     # Sessions with no activity for this long are completed and archived (0 = never).
@@ -118,6 +119,7 @@ class Settings(BaseSettings):
         self.llm_state_dir = self.llm_state_dir or self.data_dir / "cache"
         self.agent_db_path = self.agent_db_path or self.data_dir / "agent.sqlite"
         self.artifacts_dir = self.artifacts_dir or self.data_dir / "users"
+        self.downloads_dir = self.downloads_dir or self.data_dir / "downloads"
         self.livekit_public_url = self.livekit_public_url or self.livekit_url
         return self
 

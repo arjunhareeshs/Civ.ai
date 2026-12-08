@@ -62,7 +62,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
             ref={fileInputRef}
             onChange={handleFileChange}
             className="hidden"
-            accept="image/*,.pdf,.doc,.docx"
+            accept="image/jpeg,image/png,image/webp,application/pdf"
           />
           <button
             type="button"

@@ -9,7 +9,7 @@ import { useLiveKitVoice } from '../hooks/useLiveKitVoice';
 import { api, ApiError, Health, Reply } from '../services/api';
 import { AssistantState, SupportedLanguage } from '../types/conversation';
 import { FileUploadArtifact } from '../types/artifacts';
-import { IconMic, IconMicOff, IconCheckCircle, IconShield, IconVolume, IconVolumeOff } from '../components/icons/Vectors';
+import { IconMicOff, IconCheckCircle, IconShield, IconVolume, IconVolumeOff } from '../components/icons/Vectors';
 
 interface VoiceAssistantPageProps {
   userId: string;
@@ -277,7 +277,8 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({
     <div className={`app-shell ${browser ? '!max-w-none !px-3 !py-2.5 sm:!px-4 sm:!py-3' : ''}`}>
       <header className={`flex items-center justify-between gap-4 border-b border-sand-border shrink-0 z-20 ${browser ? 'pb-2' : 'pb-4'}`}>
         <div className="flex items-center gap-2.5">
-          <span className="font-semibold text-charcoal text-xl tracking-tight">BolSeva</span>
+          <img src="/bolseva-logo.svg" alt="" className="h-8 w-8 rounded-full shrink-0" />
+          <span className="font-semibold text-[#111111] text-[21px] tracking-[-0.03em] leading-none">BolSeva</span>
           <span className={`text-[11px] px-2 py-1 rounded-md font-medium border ${voice.active ? 'bg-calm-green-light text-calm-green border-calm-green/25' : 'bg-primary-red-light text-primary-red border-primary-red/20'}`}>
             {voice.active ? `${t.voice} · ${voice.state}` : t.voice}
           </span>
@@ -419,11 +420,11 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({
                       type="button"
                       onClick={micButton}
                       disabled={!sessionId || voice.state === 'connecting'}
-                      className={`p-2.5 rounded-full shadow-sm border border-primary-red text-white ${voice.active && voice.micOn ? 'bg-primary-red ring-2 ring-primary-red/20' : 'bg-primary-red hover:bg-primary-red-hover'} disabled:opacity-60`}
+                      className={`p-1 rounded-full shadow-sm border border-charcoal/20 text-white ${voice.active && !voice.micOn ? 'bg-primary-red p-2.5' : 'bg-[#221E1C]'} ${voice.active && voice.micOn ? 'ring-2 ring-primary-red/35' : ''} disabled:opacity-60`}
                       title={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
                       aria-label={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
                     >
-                      {voice.active && !voice.micOn ? <IconMicOff className="w-5 h-5" /> : <IconMic className="w-5 h-5" />}
+                      {voice.active && !voice.micOn ? <IconMicOff className="w-5 h-5" /> : <img src="/voice-icon.svg" alt="" className="w-9 h-9 rounded-full" />}
                     </button>
                     {voice.active && (
                       <button type="button" onClick={voice.stop} className="app-icon-control !h-9 !w-9" title="End voice call" aria-label="End voice call">
@@ -584,11 +585,11 @@ export const VoiceAssistantPage: React.FC<VoiceAssistantPageProps> = ({
             type="button"
             onClick={micButton}
             disabled={!sessionId || voice.state === 'connecting'}
-            className={`p-5 rounded-full shadow-orb border border-primary-red active:scale-95 text-white transition-[transform,background-color,box-shadow] ${voice.active && voice.micOn ? 'bg-primary-red ring-4 ring-primary-red/20' : 'bg-primary-red hover:bg-primary-red-hover'} disabled:opacity-60`}
+            className={`p-1.5 rounded-full shadow-orb border border-charcoal/20 active:scale-95 text-white transition-[transform,background-color,box-shadow] ${voice.active && !voice.micOn ? 'bg-primary-red p-5' : 'bg-[#221E1C]'} ${voice.active && voice.micOn ? 'ring-4 ring-primary-red/30' : ''} disabled:opacity-60`}
             title={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
             aria-label={!voice.active ? t.start : voice.micOn ? 'Mute microphone' : 'Unmute microphone'}
           >
-            {voice.active && !voice.micOn ? <IconMicOff className="w-8 h-8" /> : <IconMic className="w-8 h-8" />}
+            {voice.active && !voice.micOn ? <IconMicOff className="w-8 h-8" /> : <img src="/voice-icon.svg" alt="" className="w-16 h-16 rounded-full" />}
           </button>
 
           {voice.active ? (

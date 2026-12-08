@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import contextlib
+import mimetypes
+import tempfile
+from pathlib import Path
 
+from .files import sanitize_filename, sniff_mime, unique_path
 from .knowledge import ui_signals
 from .live_view import LiveHub, LiveView
 from .privacy import looks_sensitive, mask
@@ -463,7 +467,8 @@ SCRIPTS: dict[ScriptId, str] = {
       el.tagName === 'BUTTON' || ['submit','button'].includes(el.type) ? 'button' : (el.type || el.tagName.toLowerCase())
     );
     const viewTag = inView(el) ? '' : ' (offscreen)';
-    elements.push(`[${ref}] ${role} '${name}'${viewTag}`);
+    const disTag = (el.disabled || el.getAttribute('aria-disabled') === 'true') ? ' (disabled)' : '';
+    elements.push(`[${ref}] ${role} '${name}'${disTag}${viewTag}`);
   }
 
   const root = document.scrollingElement || document.documentElement;
@@ -989,6 +994,16 @@ async def _click(loc) -> None:
     """Click like a person. If something covers the element, close nuisance overlays first; if a
     layer still eats the click, deliver it to the element itself (a forced click at the same
     screen point would only hit the covering layer again)."""
+    is_disabled = False
+    with contextlib.suppress(Exception):
+        if await loc.is_disabled(timeout=800):
+            await loc.page.wait_for_timeout(400)
+            is_disabled = bool(await loc.is_disabled(timeout=500))
+    if is_disabled:
+        raise BrowserError(
+            "other",
+            "target control is disabled; check required fields, checkboxes, or re-enter inputs with `type`",
+        )
     try:
         await loc.click(trial=True, timeout=1500)  # actionability only: fast "is it covered?"
     except Exception:  # noqa: BLE001
@@ -1006,19 +1021,51 @@ async def _read_loc(loc, max_chars: int) -> dict:
     return {"text": text[:max_chars]}
 
 
+_DISPATCH_EVENTS_JS = """(el, doBlur) => {
+  for (const name of ['input', 'change']) {
+    el.dispatchEvent(new Event(name, { bubbles: true, composed: true }));
+  }
+  el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true, key: 'Unidentified' }));
+  if (doBlur) {
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, composed: true }));
+    if (typeof el.blur === 'function') el.blur();
+  }
+}"""
+
+_HAS_DISABLED_SUBMIT_JS = """el => {
+  const root = el.form || el.closest('form, main, [role=main], dialog, [role=dialog]') || document;
+  return Array.from(root.querySelectorAll('button, input[type=submit], [role=button]'))
+    .some(b => b.disabled || b.getAttribute('aria-disabled') === 'true');
+}"""
+
+
 async def _fill_loc(loc, value: str, mode: str = "fill") -> dict:
     if mode == "clear":
         await loc.fill("", timeout=ACTION_MS)
+        with contextlib.suppress(Exception):
+            await loc.evaluate(_DISPATCH_EVENTS_JS, True)
         return {}
     if mode == "type":  # real keystrokes: autocomplete lists, input masks, keyup validation
+        with contextlib.suppress(Exception):
+            await loc.focus(timeout=1500)
         await loc.fill("", timeout=ACTION_MS)
-        await loc.press_sequentially(value or "", delay=60, timeout=ACTION_MS + 80 * len(value or ""))
+        await loc.press_sequentially(value or "", delay=50, timeout=ACTION_MS + 80 * len(value or ""))
+        with contextlib.suppress(Exception):
+            await loc.evaluate(_DISPATCH_EVENTS_JS, False)
         return {}
     await loc.fill(value or "", timeout=ACTION_MS)
-    # Some masked inputs reject .fill(); if nothing stuck, fall back to typing.
     with contextlib.suppress(Exception):
-        if value and not (await loc.input_value(timeout=1000)):
-            await loc.press_sequentially(value, delay=40, timeout=ACTION_MS + 60 * len(value))
+        await loc.evaluate(_DISPATCH_EVENTS_JS, True)
+    # Some masked/framework inputs ignore .fill() or keep submit buttons disabled until real keystrokes fire.
+    with contextlib.suppress(Exception):
+        empty_after_fill = bool(value) and not (await loc.input_value(timeout=1000))
+        has_disabled_btn = bool(value) and bool(await loc.evaluate(_HAS_DISABLED_SUBMIT_JS))
+        if empty_after_fill or has_disabled_btn:
+            with contextlib.suppress(Exception):
+                await loc.focus(timeout=1500)
+            await loc.fill("", timeout=ACTION_MS)
+            await loc.press_sequentially(value, delay=35, timeout=ACTION_MS + 60 * len(value))
+            await loc.evaluate(_DISPATCH_EVENTS_JS, True)
     return {}
 
 
@@ -1155,7 +1202,12 @@ async def perform(tb, call, value: str | None) -> dict:
     try:
         if t == "navigate":
             tb.profile = call.profile
-            resp = await page.goto(call.url, wait_until="domcontentloaded", timeout=NAV_MS)
+            try:
+                resp = await page.goto(call.url, wait_until="domcontentloaded", timeout=NAV_MS)
+            except Exception as e:  # noqa: BLE001
+                if "Download is starting" in str(e):
+                    return {"download_started": True}
+                raise
             if resp is not None and resp.status >= 400:
                 raise BrowserError("site_down" if resp.status >= 500 else "other", f"HTTP {resp.status} for {call.url}")
             return {}
@@ -1457,15 +1509,18 @@ class TaskBrowser:
     control: str = "user"  # co-pilot default: user maintains primary manual control
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     listeners: list = field(default_factory=list)  # live-view hooks (page swapped, etc.)
+    downloads: list[dict[str, Any]] = field(default_factory=list)
+    _download_tasks: list[asyncio.Task] = field(default_factory=list)
 
 
 class BrowserSessionManager:
     def __init__(self, *, headless: bool = True, slow_mo_ms: int = 0, dev_hosts: list[str] | None = None,
-                 viewport: tuple[int, int] = (1280, 800)):
+                 viewport: tuple[int, int] = (1280, 800), downloads_dir: Path | None = None):
         self.headless = headless
         self.slow_mo_ms = slow_mo_ms
         self.dev_hosts = list(dev_hosts or [])
         self.viewport = viewport
+        self.downloads_dir = Path(downloads_dir) if downloads_dir else None
         self._pw = None
         self._browser = None
         self._shared_context = None
@@ -1474,14 +1529,71 @@ class BrowserSessionManager:
         self._tasks: dict[str, TaskBrowser] = {}
         self._lock = asyncio.Lock()
 
+    def _downloads_root(self) -> Path:
+        root = self.downloads_dir or (Path(tempfile.gettempdir()) / "bolseva-downloads")
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def _wire_download(self, tb: TaskBrowser, page) -> None:
+        if getattr(page, "_bolseva_dl_wired", False):
+            return
+        page._bolseva_dl_wired = True
+
+        async def _save_download(download) -> None:
+            active_tb = self._tasks.get(self._active_task_id or "") or tb
+            suggested = getattr(download, "suggested_filename", None) or "download"
+            task_dir = self._downloads_root() / sanitize_filename(active_tb.task_id, fallback="task")
+            dest = unique_path(task_dir, suggested, fallback="download")
+            try:
+                await download.save_as(str(dest))
+                err = await download.failure() if hasattr(download, "failure") else None
+                if err:
+                    active_tb.downloads.append({
+                        "file_name": dest.name, "path": str(dest), "size": 0,
+                        "url": getattr(download, "url", "") or "", "saved": False, "error": str(err),
+                    })
+                    return
+                head = dest.read_bytes()[:1024] if dest.exists() else b""
+                size = dest.stat().st_size if dest.exists() else 0
+                mime = sniff_mime(head) or mimetypes.guess_type(dest.name)[0] or "application/octet-stream"
+                active_tb.downloads.append({
+                    "file_name": dest.name, "path": str(dest), "size": size, "mime": mime,
+                    "url": getattr(download, "url", "") or "", "saved": size > 0,
+                })
+            except Exception as exc:  # noqa: BLE001
+                log.warning("download save failed (%s): %s", suggested, exc)
+                active_tb.downloads.append({
+                    "file_name": sanitize_filename(suggested, fallback="download"),
+                    "path": str(dest), "size": 0, "url": getattr(download, "url", "") or "",
+                    "saved": False, "error": str(exc),
+                })
+
+        def _on_download(download) -> None:
+            t = asyncio.ensure_future(_save_download(download))
+            active_tb = self._tasks.get(self._active_task_id or "") or tb
+            active_tb._download_tasks.append(t)
+
+        page.on("download", _on_download)
+
+    async def wait_downloads(self, tb: TaskBrowser, timeout_s: float = 15.0) -> None:
+        # Give Chromium a brief event-loop tick to emit any pending download events after click/navigate.
+        await asyncio.sleep(0.05)
+        pending = [t for t in tb._download_tasks if not t.done()]
+        if pending:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout_s)
+        tb._download_tasks = [t for t in tb._download_tasks if not t.done()]
+
     async def start(self) -> None:
         if self._browser is None:
             from playwright.async_api import async_playwright
 
             self._pw = await async_playwright().start()
+            dl_root = self._downloads_root()
             self._browser = await self._pw.chromium.launch(
                 headless=self.headless,
                 slow_mo=self.slow_mo_ms,
+                downloads_path=str(dl_root),
                 args=[
                     "--disable-blink-features=AutomationControlled",
                     "--disable-backgrounding-occluded-windows",
@@ -1507,7 +1619,8 @@ class BrowserSessionManager:
             # Single-instance: reuse the single BrowserContext and Page so no extra taskbar windows/tabs open.
             if self._shared_context is None:
                 self._shared_context = await self._browser.new_context(
-                    accept_downloads=False, service_workers="block", viewport={"width": w, "height": h},
+                    accept_downloads=True,
+                    service_workers="block", viewport={"width": w, "height": h},
                     storage_state=storage_state, locale="en-IN", timezone_id="Asia/Kolkata",
                     user_agent=(
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -1521,6 +1634,7 @@ class BrowserSessionManager:
 
             tb = TaskBrowser(task_id, self._shared_context, self._shared_page, NetworkRecorder())
             tb.network.attach(self._shared_page)
+            self._wire_download(tb, self._shared_page)
             self._active_task_id = task_id
             # Register context route / page handler once
             if not getattr(self._shared_context, "_bolseva_wired", False):
@@ -1547,17 +1661,21 @@ class BrowserSessionManager:
 
     def _adopt(self, tb: TaskBrowser, page) -> None:
         """Single-tab enforcement: redirect any popup/new-tab URL into the primary page and close the extra tab."""
+        self._wire_download(tb, page)
         if tb.page is not None and not tb.page.is_closed() and page is not tb.page:
             async def _redirect_and_close():
                 try:
                     with contextlib.suppress(Exception):
                         await page.wait_for_load_state("domcontentloaded", timeout=2000)
+                    await self.wait_downloads(tb, timeout_s=10.0)
                     url = page.url or ""
                     await page.close()
                     if url.startswith(("http://", "https://")) and url != tb.page.url:
                         outcome, _ = navigation_policy(url, tb.approved, self.dev_hosts)
                         if outcome == "allow":
-                            await tb.page.goto(url, wait_until="domcontentloaded", timeout=NAV_MS)
+                            with contextlib.suppress(Exception):
+                                await tb.page.goto(url, wait_until="domcontentloaded", timeout=NAV_MS)
+                            await self.wait_downloads(tb, timeout_s=10.0)
                 except Exception:  # noqa: BLE001
                     log.debug("popup single-tab redirect failed", exc_info=True)
             asyncio.ensure_future(_redirect_and_close())
@@ -1651,12 +1769,14 @@ class PlaywrightBrowserService:
             try:
                 tb.network.reset()
                 before_url = tb.page.url
+                dl_start = len(tb.downloads)
                 data = await perform(tb, call, value)
                 notes: list[str] = []
                 if call.tool not in READ_ONLY_TOOLS:
                     navigated = call.tool in ("navigate", "back", "reload")
                     await settle(tb.page, network_idle=navigated or (
                         call.tool == "touch" and call.action in ("click", "double_click")))
+                    await self.manager.wait_downloads(tb)
                     if navigated or tb.page.url != before_url:
                         # New page: clear cookie/consent banners before anyone reads or clicks it.
                         if closed := await dismiss_overlays(tb.page):
@@ -1664,6 +1784,14 @@ class PlaywrightBrowserService:
                 elif call.tool == "read":
                     await wait_for_loaders(tb.page, 3000)
                 notes += await wait_expected(tb.page, before_url, getattr(call, "expected", None))
+                new_dls = tb.downloads[dl_start:]
+                if new_dls:
+                    data["downloads"] = new_dls
+                    for d in new_dls:
+                        if d.get("saved"):
+                            notes.append(f"saved download: {d['file_name']} ({d['size']} bytes)")
+                        else:
+                            notes.append(f"download failed: {d.get('file_name')}: {d.get('error', 'unknown')}")
                 obs = await observe_page(tb.page, tabs=len(tb.context.pages))
                 if tb.network.blocked:
                     notes.append(f"{len(tb.network.blocked)} request(s) blocked by the domain policy")

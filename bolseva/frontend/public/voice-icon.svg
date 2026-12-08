@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" fill="none">
+  <defs>
+    <linearGradient id="vc2-surface" x1="16" y1="12" x2="80" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3A332F"/>
+      <stop offset="100%" stop-color="#221E1C"/>
+    </linearGradient>
+    <linearGradient id="vc2-bar" x1="48" y1="28" x2="48" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2C879"/>
+      <stop offset="50%" stop-color="#E07D70"/>
+      <stop offset="100%" stop-color="#C85C5C"/>
+    </linearGradient>
+    <linearGradient id="vc2-rim" x1="14" y1="14" x2="82" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E6C386" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#C85C5C" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer subtle halo -->
+  <circle cx="48" cy="48" r="40" stroke="#C85C5C" stroke-width="1" stroke-opacity="0.22">
+    <animate attributeName="r" values="38;43;38" dur="2.6s" repeatCount="indefinite"/>
+    <animate attributeName="stroke-opacity" values="0.35;0.08;0.35" dur="2.6s" repeatCount="indefinite"/>
+  </circle>
+
+  <!-- Rich charcoal precision coin -->
+  <circle cx="48" cy="48" r="34" fill="url(#vc2-surface)"/>
+  <circle cx="48" cy="48" r="33" stroke="url(#vc2-rim)" stroke-width="1.5"/>
+
+  <!-- 5-bar fluid GIF-like harmonic equalizer -->
+  <rect x="30" y="42" width="4" height="12" rx="2" fill="url(#vc2-bar)">
+    <animate attributeName="height" values="10;22;10" dur="1.15s" begin="0s" repeatCount="indefinite"/>
+    <animate attributeName="y" values="43;37;43" dur="1.15s" begin="0s" repeatCount="indefinite"/>
+  </rect>
+  <rect x="38" y="36" width="4" height="24" rx="2" fill="url(#vc2-bar)">
+    <animate attributeName="height" values="16;32;16" dur="1.15s" begin="0.18s" repeatCount="indefinite"/>
+    <animate attributeName="y" values="40;32;40" dur="1.15s" begin="0.18s" repeatCount="indefinite"/>
+  </rect>
+  <rect x="46" y="31" width="4" height="34" rx="2" fill="url(#vc2-bar)">
+    <animate attributeName="height" values="20;38;20" dur="1.15s" begin="0.36s" repeatCount="indefinite"/>
+    <animate attributeName="y" values="38;29;38" dur="1.15s" begin="0.36s" repeatCount="indefinite"/>
+  </rect>
+  <rect x="54" y="36" width="4" height="24" rx="2" fill="url(#vc2-bar)">
+    <animate attributeName="height" values="16;30;16" dur="1.15s" begin="0.54s" repeatCount="indefinite"/>
+    <animate attributeName="y" values="40;33;40" dur="1.15s" begin="0.54s" repeatCount="indefinite"/>
+  </rect>
+  <rect x="62" y="42" width="4" height="12" rx="2" fill="url(#vc2-bar)">
+    <animate attributeName="height" values="10;22;10" dur="1.15s" begin="0.72s" repeatCount="indefinite"/>
+    <animate attributeName="y" values="43;37;43" dur="1.15s" begin="0.72s" repeatCount="indefinite"/>
+  </rect>
+</svg>

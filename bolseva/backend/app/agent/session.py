@@ -14,6 +14,7 @@ from typing import Any
 
 from ..browser import BrowserSessionManager, PlaywrightBrowserService
 from ..config import Settings
+from ..files import parse_uploaded_file
 from ..llm import LLMClient, ResponseCache, build_llm
 from ..memory_store import OPEN, ArtifactRef, MemoryHub, Session
 from ..privacy import load_or_create_key
@@ -38,6 +39,7 @@ class UploadResult:
     artifact: ArtifactRef
     task_id: str | None
     turn: TurnResult | None
+    parsed: dict[str, Any] = field(default_factory=dict)
 
 
 class SessionRuntime:
@@ -177,13 +179,24 @@ class SessionRuntime:
         if session is None or not session.open:
             raise KeyError(f"no open session {session_id}")
         tid = session.active_task_id
-        ref = await self.mem.artifacts.put_upload(user_id=session.user_id, data=data, file_name=file_name, mime=mime,
-                                                  session_id=session_id, task_id=tid)
+        parsed = parse_uploaded_file(data, mime, file_name)
+        parsed_meta = {
+            "ok": parsed.ok,
+            "page_count": parsed.page_count,
+            "scanned": parsed.scanned,
+            "text_preview": parsed.text_preview,
+            "error": parsed.error,
+        }
+        ref = await self.mem.artifacts.put_upload(
+            user_id=session.user_id, data=data, file_name=parsed.file_name, mime=mime,
+            session_id=session_id, task_id=tid,
+            meta={"parsed": parsed_meta, **({"extracted_text": parsed.text[:4000]} if parsed.text else {})},
+        )
         await self.mem.conversation.add(role="user", text_en=f"[uploaded a file: {ref.title}]", text_original=None,
                                         lang=session.lang, session_id=session_id, task_id=tid, kind="upload",
-                                        meta={"artifact_id": ref.artifact_id, "mime": mime, "size": ref.size})
+                                        meta={"artifact_id": ref.artifact_id, "mime": mime, "size": ref.size, "parsed": parsed_meta})
         self.deps.bus.publish(AgentEvent(type="upload", task_id=tid, session_id=session_id, data={
-            "artifact_id": ref.artifact_id, "file_name": ref.title, "mime": mime, "size": ref.size}))
+            "artifact_id": ref.artifact_id, "file_name": ref.title, "mime": mime, "size": ref.size, "parsed": parsed_meta}))
         turn = None
         task = await self.deps.store.get_task(tid) if tid else None
         if task and task.pending_handoff and task.pending_handoff.kind == "upload" \
@@ -192,7 +205,7 @@ class SessionRuntime:
             await self.deps.store.audit(tid, "upload_attached", {"artifact_id": ref.artifact_id, "mime": mime})
             turn = await self.rt.handle(Event(task_id=tid, kind="handoff_done",
                                               payload={"attached_upload": ref.artifact_id}))
-        return UploadResult(ref, tid, turn)
+        return UploadResult(ref, tid, turn, parsed_meta)
 
     async def close_idle(self, idle_s: float) -> list[str]:
         closed = []
@@ -325,6 +338,7 @@ async def build_app(settings: Settings, *, store=None, llm: LLMClient | None = N
             headless=True,
             slow_mo_ms=settings.browser_slow_mo_ms,
             dev_hosts=dev_hosts,
+            downloads_dir=settings.downloads_dir,
         )
         browser = PlaywrightBrowserService(manager)
 

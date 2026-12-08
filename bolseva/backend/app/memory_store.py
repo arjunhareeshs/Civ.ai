@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .files import atomic_write_bytes, extract_pdf_text, parse_uploaded_file
 from .privacy import Vault, looks_sensitive, protect
 
 # --- artifacts.py ---
@@ -85,16 +86,19 @@ class ArtifactStore:
             base = self._session_dir(session_id, session, user_id)
             rel = f"{base}/{_safe(task_id) if task_id else SESSION_LEVEL}/{artifact_id}"
             path = self._abs(rel)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(self._fernet.encrypt(raw) if encrypt else raw)
+            atomic_write_bytes(path, self._fernet.encrypt(raw) if encrypt else raw)
             now = self._store.clock()
             ttl = (ttl_days * 86400) if ttl_days is not None else self._ttl_s
-            await self._store.add_artifact({
-                "artifact_id": artifact_id, "user_id": user_id, "session_id": session_id, "task_id": task_id,
-                "kind": kind, "title": protect(title).text[:200], "mime": mime, "path": rel, "sha256": digest,
-                "size": len(raw), "encrypted": int(encrypt), "meta_json": json.dumps(meta or {}, default=str),
-                "created_at": now, "expires_at": now + ttl if ttl else None,
-            })
+            try:
+                await self._store.add_artifact({
+                    "artifact_id": artifact_id, "user_id": user_id, "session_id": session_id, "task_id": task_id,
+                    "kind": kind, "title": protect(title).text[:200], "mime": mime, "path": rel, "sha256": digest,
+                    "size": len(raw), "encrypted": int(encrypt), "meta_json": json.dumps(meta or {}, default=str),
+                    "created_at": now, "expires_at": now + ttl if ttl else None,
+                })
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
             if session and session.get("status") == "completed":
                 await self._write_manifest(session_id)  # a late file (background task) joins the index
         return ArtifactRef(artifact_id, kind, title, mime, digest, len(raw))
@@ -146,7 +150,10 @@ class ArtifactStore:
         return row, raw
 
     async def get_text(self, artifact_id: str) -> str:
-        return (await self.get(artifact_id))[1].decode("utf-8")
+        row, raw = await self.get(artifact_id)
+        if row.get("mime") == "application/pdf":
+            return extract_pdf_text(raw).text
+        return raw.decode("utf-8", errors="replace")
 
     async def list(self, *, task_id: str | None = None, session_id: str | None = None,
                    kind: str | None = None, user_id: str | None = None, source: str | None = None) -> list[dict]:
@@ -166,21 +173,35 @@ class ArtifactStore:
     async def put_upload(self, *, user_id: str, data: bytes, file_name: str, mime: str,
                          session_id: str | None = None, task_id: str | None = None,
                          meta: dict[str, Any] | None = None) -> ArtifactRef:
-        """A file the user gave us (bill photo, certificate PDF): encrypted into <user>/uploads/."""
+        """A file the user gave us (bill photo, certificate PDF): parsed & encrypted into <user>/uploads/."""
         digest = hashlib.sha256(data).hexdigest()
         artifact_id = uuid.uuid4().hex
         rel = f"{_safe(user_id)}/uploads/{artifact_id}"
         path = self._abs(rel)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(self._fernet.encrypt(data))
-        name = protect(file_name).text[:200]  # a file name can carry an ID number
-        now = self._store.clock()
-        await self._store.add_artifact({
-            "artifact_id": artifact_id, "user_id": user_id, "session_id": session_id, "task_id": task_id,
-            "source": "user", "kind": "upload", "title": name, "file_name": name, "mime": mime, "path": rel,
-            "sha256": digest, "size": len(data), "encrypted": 1, "meta_json": json.dumps(meta or {}, default=str),
-            "created_at": now, "expires_at": now + self._ttl_s if self._ttl_s else None,
+        parsed = parse_uploaded_file(data, mime, file_name)
+        name = parsed.file_name[:200]
+        merged_meta = dict(meta or {})
+        merged_meta.setdefault("parsed", {
+            "ok": parsed.ok,
+            "page_count": parsed.page_count,
+            "scanned": parsed.scanned,
+            "text_preview": parsed.text_preview,
+            "error": parsed.error,
         })
+        if parsed.text:
+            merged_meta.setdefault("extracted_text", parsed.text[:4000])
+        atomic_write_bytes(path, self._fernet.encrypt(data))
+        now = self._store.clock()
+        try:
+            await self._store.add_artifact({
+                "artifact_id": artifact_id, "user_id": user_id, "session_id": session_id, "task_id": task_id,
+                "source": "user", "kind": "upload", "title": name, "file_name": name, "mime": mime, "path": rel,
+                "sha256": digest, "size": len(data), "encrypted": 1, "meta_json": json.dumps(merged_meta, default=str),
+                "created_at": now, "expires_at": now + self._ttl_s if self._ttl_s else None,
+            })
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
         return ArtifactRef(artifact_id, "upload", name, mime, digest, len(data))
 
     async def delete(self, artifact_id: str) -> None:
@@ -564,6 +585,7 @@ class MemoryContext:
     other_tasks: list[TaskLine] = field(default_factory=list)
     last_session_summary: str = ""
     session_facts: dict[str, Fact] = field(default_factory=dict)
+    uploads: list[dict[str, Any]] = field(default_factory=list)
 
 
 async def gather(hub, task) -> MemoryContext:
@@ -578,6 +600,11 @@ async def gather(hub, task) -> MemoryContext:
             for slot, f in t.facts.items():
                 if f.status == "confirmed" and f.source == "user" and slot not in TASK_LOCAL:
                     ctx.session_facts.setdefault(slot, f.model_copy())
+    if hasattr(hub, "artifacts"):
+        ups = await hub.artifacts.list(task_id=task.task_id, source="user")
+        if not ups and task.session_id:
+            ups = await hub.artifacts.list(session_id=task.session_id, source="user")
+        ctx.uploads = ups[:5]
     return ctx
 
 
@@ -760,6 +787,19 @@ def _memory(mem) -> str:
     if mem.session_facts:
         L.append("## SESSION_FACTS (confirmed earlier in this session; the system offers them back)")
         L += [f"{k}: {f.shown()!r}" for k, f in mem.session_facts.items()]
+    if getattr(mem, "uploads", None):
+        L.append("## UPLOADED_FILES")
+        L.append(UNTRUSTED_OPEN)
+        for u in mem.uploads[-3:]:
+            meta = u.get("meta") or {}
+            parsed = meta.get("parsed") or {}
+            pages = f", pages={parsed['page_count']}" if parsed.get("page_count") else ""
+            L.append(f"- {u.get('file_name') or u.get('title')} ({u.get('mime')}, {u.get('size', 0)} bytes{pages})")
+            if txt := (meta.get("extracted_text") or parsed.get("text_preview")):
+                L.append(f"  extracted_text: {str(txt)[:800]}")
+            elif parsed.get("scanned"):
+                L.append("  note: image/scanned document without embedded text (visually attached if requested)")
+        L.append(UNTRUSTED_CLOSE)
     return "\n".join(L)
 
 

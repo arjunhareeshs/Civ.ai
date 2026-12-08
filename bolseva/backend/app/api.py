@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from .agent.loop import TaskBusy
 from .agent.session import App, TaskWorker
 from .agent.state import AgentEvent
+from .files import sanitize_filename, sniff_mime
 from .live_view import LiveHub
 
 log = logging.getLogger("bolseva.api")
@@ -124,18 +125,6 @@ def show_open_page(task, browser) -> bool:
     return browser.has_session(task.task_id)
 
 
-def sniff_mime(data: bytes) -> str | None:
-    if data.startswith(b"%PDF-"):
-        return "application/pdf"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
-
-
 def _replies(rs) -> list[dict]:
     return [r.model_dump() for r in rs]
 
@@ -215,7 +204,7 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
             raise HTTPException(409, "the agent is still working on this task") from e
         a = r.artifact
         out = {"artifact_id": a.artifact_id, "file_name": a.title, "mime": a.mime, "size": a.size,
-               "task_id": r.task_id, "attached_to_page": r.turn is not None, "replies": []}
+               "task_id": r.task_id, "attached_to_page": r.turn is not None, "parsed": r.parsed, "replies": []}
         if r.turn is not None:
             out.update(status=r.turn.task.status.value, replies=_replies(r.turn.extra + r.turn.replies))
         return out
@@ -223,6 +212,10 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
     @api.get("/api/users/{uid}/uploads")
     async def uploads(uid: str):
         return await memory.artifacts.list(user_id=uid, source="user")
+
+    @api.get("/api/sessions/{sid}/downloads")
+    async def downloads(sid: str):
+        return await memory.artifacts.list(session_id=sid, kind="download")
 
     @api.delete("/api/uploads/{aid}")
     async def delete_upload(aid: str, user_id: str):
@@ -423,15 +416,16 @@ def create_api(app_obj: App, *, run_worker: bool = True, owns_app: bool = False)
         raise HTTPException(400, "who must be user or agent")
 
     @api.get("/api/artifacts/{aid}")
-    async def artifact(aid: str):
+    async def artifact(aid: str, download: bool = False):
         try:
             row, data = await memory.artifacts.get(aid)
         except KeyError as e:
             raise HTTPException(404, "no such artifact") from e
         headers = {"Cache-Control": "private, no-store"}
         if row.get("file_name"):
-            safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in row["file_name"])[:100]
-            headers["Content-Disposition"] = f'inline; filename="{safe}"'
+            safe = sanitize_filename(row["file_name"], fallback="artifact")
+            disp = "attachment" if download else "inline"
+            headers["Content-Disposition"] = f'{disp}; filename="{safe}"'
         return Response(content=data, media_type=row["mime"], headers=headers)
 
     @api.websocket("/ws/sessions/{sid}")

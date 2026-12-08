@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 184 64" width="184" height="64" fill="none">
+  <defs>
+    <linearGradient id="bl-orange-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EA580C"/>
+      <stop offset="55%" stop-color="#C83E0B"/>
+      <stop offset="100%" stop-color="#8A2004"/>
+    </linearGradient>
+    <linearGradient id="bl-border" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD8BC" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#FF8A50" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#5C1402" stop-opacity="0.75"/>
+    </linearGradient>
+    <radialGradient id="bl-ambient" cx="50%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="#FF9E66" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#C83E0B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bl-fade-down" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDF9" stop-opacity="1"/>
+      <stop offset="30%" stop-color="#FFF7EE" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFF7EE" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="bl-fade-up" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF7EE" stop-opacity="0.06"/>
+      <stop offset="70%" stop-color="#FFF7EE" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFFDF9" stop-opacity="1"/>
+    </linearGradient>
+    <filter id="bl-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="1.7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Round circular dark-orange icon -->
+  <circle cx="28" cy="32" r="24" fill="url(#bl-orange-bg)"/>
+  <circle cx="28" cy="32" r="24" fill="url(#bl-ambient)"/>
+  <circle cx="28" cy="32" r="23.3" stroke="url(#bl-border)" stroke-width="1.4"/>
+
+  <g filter="url(#bl-glow)" transform="translate(-4 0)">
+    <rect x="16.8" y="19" width="4" height="12.5" rx="2" fill="url(#bl-fade-down)"/>
+    <rect x="22.1" y="19" width="4" height="12.5" rx="2" fill="url(#bl-fade-up)"/>
+    <rect x="27.4" y="19" width="4" height="26" rx="2" fill="url(#bl-fade-down)"/>
+    <rect x="32.7" y="19" width="4" height="26" rx="2" fill="url(#bl-fade-up)"/>
+    <rect x="38.0" y="19" width="4" height="12.5" rx="2" fill="url(#bl-fade-down)"/>
+    <rect x="43.3" y="19" width="4" height="12.5" rx="2" fill="url(#bl-fade-up)"/>
+  </g>
+
+  <!-- Clean, uniform-weight black wordmark attached cleanly beside the circular icon -->
+  <text x="62" y="40.5" fill="#111111" font-family="'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" letter-spacing="-0.03em">BolSeva</text>
+</svg>

@@ -57,6 +57,7 @@ from ..browser import (
     Write,
 )
 from ..config import Settings
+from ..files import parse_uploaded_file, sanitize_filename, sniff_mime
 from ..llm import Image, LLMClient, LLMError, Message
 from ..memory_store import MemoryHub, build_packet, gather, reusable, summarize, trim_turns
 from ..privacy import Context, protect, scrub
@@ -224,6 +225,17 @@ _SCREEN_ISSUE_CUES = (
 def _looks_like_screen_issue(text: str) -> bool:
     low = (text or "").lower()
     return any(cue in low for cue in _SCREEN_ISSUE_CUES)
+
+
+_UPLOAD_MENTION_CUES = (
+    "pdf", "document", "file", "upload", "uploaded", "attachment", "bill",
+    "certificate", "receipt", "photo", "image", "டாக்குமெண்ட்", "ஃபைல்",
+)
+
+
+def _mentions_uploaded_doc(text: str) -> bool:
+    low = (text or "").lower()
+    return any(cue in low for cue in _UPLOAD_MENTION_CUES)
 
 
 def _as_reply(text_en: str, text_ta: str, lang: str, *, kind: str = "say",
@@ -455,10 +467,19 @@ class AgentRuntime:
             task = await self._load(task_id)
             if task.pending_handoff and task.pending_handoff.kind == "upload":
                 task.pending_handoff = None
+            safe_name = sanitize_filename(path.name, fallback="document")
+            note = f"Uploaded {safe_name}"
+            if path.exists() and path.is_file():
+                with contextlib.suppress(Exception):
+                    raw = path.read_bytes()
+                    mime = sniff_mime(raw) or "application/octet-stream"
+                    parsed = parse_uploaded_file(raw, mime, safe_name)
+                    if parsed.text_preview:
+                        note += f" | extracted text preview: {parsed.text_preview[:400]}"
             task.facts["uploaded_document"] = Fact(
-                value=path.name, status="confirmed", source="user", turn=task.budgets.turns
+                value=safe_name, status="confirmed", source="user", turn=task.budgets.turns
             )
-            return await self._run_turn_safely(task, Event(task_id=task_id, kind="user_message", text=f"Uploaded {path.name}"))
+            return await self._run_turn_safely(task, Event(task_id=task_id, kind="user_message", text=note))
 
     # --- LangGraph ReAct loop: intake -> (reason -> act -> observe)* -> finish ---
 
@@ -577,6 +598,17 @@ class AgentRuntime:
                     )
             else:
                 screen_assist = "The user mentioned the screen, and no browser page is open yet; open or check the page before answering."
+        if event.kind == "user_message" and _mentions_uploaded_doc(safe_text) and hasattr(self.deps.memory, "artifacts"):
+            with contextlib.suppress(Exception):
+                ups = await self.deps.memory.artifacts.list(task_id=task.task_id, source="user")
+                if not ups and task.session_id:
+                    ups = await self.deps.memory.artifacts.list(session_id=task.session_id, source="user")
+                if ups:
+                    latest = ups[-1]
+                    if latest.get("mime") in ("application/pdf", "image/png", "image/jpeg", "image/webp") and (latest.get("size") or 0) <= 4 * 1024 * 1024:
+                        row, raw = await self.deps.memory.artifacts.get(latest["artifact_id"])
+                        screen_images.append(Image(raw, row["mime"]))
+                        screen_assist = (screen_assist + f" Uploaded document `{row.get('file_name') or row.get('title')}` is attached for inspection.").strip()
         combined_assist = " ".join(part for part in (user_repeat_assist, screen_assist) if part) or None
 
         # 4. Pending handoff / approval / question
@@ -1110,12 +1142,25 @@ class AgentRuntime:
 
         if res is not None and not res.ok:
             task.last_error = res.error or "tool step failed"
+            err_low = (res.error or "").lower()
+            if "disabled" in err_low:
+                recovery_hint = (
+                    "The target button/control is disabled. Check for missing required fields, unchecked consent boxes, "
+                    "or re-enter inputs using `type` (real keystrokes) instead of `fill`, or inspect with `read`/`screenshot`."
+                )
+            elif res.error_kind in ("locator", "timeout"):
+                recovery_hint = (
+                    "Take ownership and try a simpler alternative: use `find`/`scroll`, `screenshot`, `run_js` "
+                    "to inspect controls, or `search` for a direct/simpler official portal link."
+                )
+            else:
+                recovery_hint = "Take ownership and try a simpler alternative approach before informing the user."
             # plan.reply_* was written before the tool ran; never let it claim a failed step worked.
             replies = [_as_reply(say("cannot_do", "en"), say("cannot_do", "ta"), lang, template="cannot_do")] if last_step else []
             return {
                 **seen,
                 "replies": replies,
-                "assist": f"Previous {plan.action} failed ({res.error}). Try a different approach or inform the user.{visual_note}",
+                "assist": f"Previous {plan.action} failed ({res.error}). {recovery_hint}{visual_note}",
                 "step_idx": step_idx + 1,
                 "route": "next",
             }
@@ -1220,7 +1265,11 @@ class AgentRuntime:
             ok = True
         elif res.ok:
             obs_url = task.observation.url if task.observation else ""
-            if action == "run_js":
+            if dls := data.get("downloads"):
+                saved = [d.get("file_name") for d in dls if d.get("saved")]
+                failed = [d.get("file_name") for d in dls if not d.get("saved")]
+                detail = f"downloaded: {', '.join(saved)}" if saved else f"download failed: {', '.join(failed)}"
+            elif action == "run_js":
                 detail = f"returned {data.get('result', 'null')}"
             elif action == "find":
                 detail = f"found and scrolled into view after {data.get('steps', 0)} scroll(s)"
@@ -1593,6 +1642,24 @@ class AgentRuntime:
             )
             res.data["artifact_id"] = ref.artifact_id
             self.deps.events.publish(AgentEvent(type="screenshot", task_id=task.task_id, session_id=task.session_id, data={"artifact_id": ref.artifact_id}))
+        for dl in (res.data.get("downloads") or ()):
+            if dl.get("saved") and dl.get("path"):
+                dl_path = Path(dl["path"])
+                if dl_path.exists():
+                    with contextlib.suppress(Exception):
+                        raw = dl_path.read_bytes()
+                        ref = await self.deps.memory.artifacts.put(
+                            user_id=task.user_id, kind="download", data=raw,
+                            mime=dl.get("mime") or "application/octet-stream",
+                            title=dl["file_name"],
+                            session_id=task.session_id, task_id=task.task_id,
+                            meta={"file_name": dl["file_name"], "url": dl.get("url", ""), "local_path": str(dl_path)},
+                        )
+                        dl["artifact_id"] = ref.artifact_id
+                        self.deps.events.publish(AgentEvent(
+                            type="download", task_id=task.task_id, session_id=task.session_id,
+                            data={"artifact_id": ref.artifact_id, "file_name": dl["file_name"], "mime": ref.mime, "size": dl["size"]},
+                        ))
         cp = {"tool": call.tool, "target": target[:200], "outcome": "progressed" if res.ok else "error"}
         if res.verification_notes:
             cp["notes"] = res.verification_notes[:5]
